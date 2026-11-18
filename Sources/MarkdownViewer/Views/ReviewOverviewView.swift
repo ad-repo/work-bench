@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The detail column for a selected review work unit: what the wizard
-/// recorded, where its worktree lives, and the actions on the review.
+/// The detail column for a selected work unit: what the New menu recorded,
+/// where its worktree lives, and the actions on the unit.
 struct ReviewOverviewView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var store: DocumentStore
@@ -31,10 +31,10 @@ struct ReviewOverviewView: View {
             }
         }
         .frame(minWidth: 380, idealWidth: 720, minHeight: 300)
-        .confirmationDialog("Delete this review?",
+        .confirmationDialog("Delete this work unit?",
                             isPresented: $isDeleteConfirmPresented,
                             titleVisibility: .visible) {
-            Button("Delete Review and Worktree", role: .destructive) { delete() }
+            Button("Delete Work Unit and Worktree", role: .destructive) { delete() }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browsers nested in it will be closed. This cannot be undone.")
@@ -50,7 +50,7 @@ struct ReviewOverviewView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(unit.isArchived ? "Archived review" : "Pull request review")
+                Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -61,12 +61,25 @@ struct ReviewOverviewView: View {
         .background(.bar)
     }
 
-    /// The wizard's inputs and their results, as read-only rows.
+    private var subtitle: String {
+        switch (unit.kind, unit.isArchived) {
+        case (.pullRequest, true): return "Archived review"
+        case (.pullRequest, false): return "Pull request review"
+        case (.clone, true): return "Archived clone"
+        case (.clone, false): return "Repository clone"
+        }
+    }
+
+    /// The New menu's inputs and their results, as read-only rows.
     @ViewBuilder
     private var factRows: some View {
-        factRow("Pull request", value: unit.prURL.absoluteString,
-                help: "Open the pull request in your browser") {
-            openInBrowser()
+        if canOpenSourceInBrowser {
+            factRow(sourceLabel, value: unit.sourceURL.absoluteString,
+                    help: "Open \(sourceLabel.lowercased()) in your browser") {
+                openSourceInBrowser()
+            }
+        } else {
+            factRow(sourceLabel, value: unit.sourceURL.absoluteString, action: nil)
         }
         if let issue = unit.issueReference, !issue.isEmpty {
             factRow("Linked issue", value: issue, action: nil)
@@ -105,10 +118,12 @@ struct ReviewOverviewView: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Button {
-                    openInBrowser()
-                } label: {
-                    Label("Open in Browser", systemImage: "safari")
+                if canOpenSourceInBrowser {
+                    Button {
+                        openSourceInBrowser()
+                    } label: {
+                        Label("Open in Browser", systemImage: "safari")
+                    }
                 }
                 Button {
                     store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
@@ -147,10 +162,19 @@ struct ReviewOverviewView: View {
         }
     }
 
-    private func openInBrowser() {
+    private var sourceLabel: String {
+        unit.kind == .pullRequest ? "Pull request" : "Repository"
+    }
+
+    private var canOpenSourceInBrowser: Bool {
+        guard let scheme = unit.sourceURL.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func openSourceInBrowser() {
         // The same in-app tab "New Browser in Worktree" opens, nested under
-        // the unit — not a second, external routing for the same PR page.
-        store.openBrowserTab(url: unit.prURL, workUnitID: unit.id)
+        // the unit — not a second, external routing for the same source page.
+        store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
     }
 
     /// Deletes the review: the record and the worktree go first, and its

@@ -21,11 +21,12 @@ final class GitRecorder: @unchecked Sendable {
             throw NSError(domain: "GitRecorder", code: 128,
                           userInfo: [NSLocalizedDescriptionKey: "fatal: repository not found"])
         }
-        if arguments.first == "clone", arguments.count >= 5 {
+        if arguments.first == "clone", let destination = arguments.last, arguments.count >= 4 {
             // The real clone-plus-worktree leaves the worktree directory on
             // disk; the fake creates both it and the bare clone directory.
-            // The clone's destination is the argument after the URL.
-            let repository = URL(fileURLWithPath: arguments[4])
+            // The clone's destination is the final argument (quiet flags and
+            // PR clones have a different argument count than plain clones).
+            let repository = URL(fileURLWithPath: destination)
             let worktree = repository.deletingLastPathComponent()
                 .appendingPathComponent("worktree", isDirectory: true)
             try? FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
@@ -128,7 +129,8 @@ struct WorkUnitStoreTests {
 
         // The unit records what the wizard collected.
         #expect(unit.title == "owner/repo #12")
-        #expect(unit.prURL.absoluteString == "https://github.com/owner/repo/pull/12")
+        #expect(unit.sourceURL.absoluteString == "https://github.com/owner/repo/pull/12")
+        #expect(unit.kind == .pullRequest)
         #expect(unit.issueReference == "PROJ-341")
         #expect(!unit.isArchived)
         // The worktree lives under the managed reviews folder and exists.
@@ -181,6 +183,95 @@ struct WorkUnitStoreTests {
         #expect(fixture.store.selectedWorkUnitID == nil)
         #expect(fixture.git.commands.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: fixture.storageURL.path))
+
+        try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
+    }
+
+    @Test("creating a clone clones into a managed worktree and records it")
+    func createCloneRecordsUnit() async throws {
+        let fixture = WorkUnitFixture()
+
+        let unit = try await fixture.store.createClone(
+            repositoryURLString: "https://github.com/owner/repo.git",
+            issueReference: " PROJ-341 ")
+
+        #expect(unit.kind == .clone)
+        #expect(unit.title == "repo")
+        #expect(unit.sourceURL.absoluteString == "https://github.com/owner/repo")
+        #expect(unit.issueReference == "PROJ-341")
+        #expect(unit.worktreePath.hasPrefix(fixture.reviewsDirectory.path))
+        #expect(FileManager.default.fileExists(atPath: unit.worktreePath))
+        let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
+        #expect(unitDirectory.deletingLastPathComponent().standardizedFileURL.path
+            == fixture.reviewsDirectory.standardizedFileURL.path)
+        #expect(WorkUnitStore.isGeneratedUnitDirectoryName(unitDirectory.lastPathComponent))
+        #expect(fixture.store.units.map(\.id) == [unit.id])
+        #expect(fixture.store.selectedWorkUnitID == unit.id)
+        #expect(FileManager.default.fileExists(atPath: fixture.storageURL.path))
+
+        // A clone needs no PR fetch: clone the default branch, then add a
+        // worktree at HEAD.
+        let commands = fixture.git.commands
+        #expect(commands.count == 2)
+        #expect(commands[0][0] == "clone")
+        #expect(commands[0].contains("https://github.com/owner/repo.git"))
+        #expect(!commands[0].contains("--no-checkout"))
+        #expect(commands[1][0] == "worktree")
+        #expect(commands[1].contains("HEAD"))
+        #expect(commands[1].contains(unit.worktreePath))
+
+        try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
+    }
+
+    @Test("an invalid clone input is a distinct error that creates nothing")
+    func invalidCloneCreatesNothing() async {
+        let fixture = WorkUnitFixture()
+
+        // A PR URL belongs to the other New menu mode, not a clone whose
+        // repository name would be the PR number.
+        for input in ["", "not a url", "https://github.com/owner/repo/pull/12"] {
+            do {
+                _ = try await fixture.store.createClone(repositoryURLString: input,
+                                                        issueReference: nil)
+                Issue.record("expected createClone to throw for \(input)")
+            } catch let error as ReviewError {
+                #expect(error == .invalidRepositoryURL)
+            } catch {
+                Issue.record("unexpected error type: \(error)")
+            }
+        }
+
+        #expect(fixture.store.units.isEmpty)
+        #expect(fixture.store.selectedWorkUnitID == nil)
+        #expect(fixture.git.commands.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: fixture.storageURL.path))
+
+        try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
+    }
+
+    @Test("a failed clone leaves no half-created clone unit")
+    func failedCloneLeavesNoCloneUnit() async {
+        let fixture = WorkUnitFixture()
+        fixture.git.failingCommands = ["clone"]
+
+        do {
+            _ = try await fixture.store.createClone(repositoryURLString: "https://github.com/owner/repo.git",
+                                                    issueReference: nil)
+            Issue.record("expected createClone to throw")
+        } catch let error as ReviewError {
+            guard case .worktreeCreationFailed = error else {
+                Issue.record("expected a worktreeCreationFailed error, got \(error)")
+                return
+            }
+        } catch {
+            Issue.record("unexpected error type: \(error)")
+        }
+
+        #expect(fixture.store.units.isEmpty)
+        let leftovers = (try? FileManager.default.contentsOfDirectory(
+            at: fixture.reviewsDirectory,
+            includingPropertiesForKeys: nil)) ?? []
+        #expect(leftovers.isEmpty)
 
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
     }
@@ -379,6 +470,38 @@ struct WorkUnitStoreTests {
         #expect(reopened.selectedWorkUnitID == nil)
 
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
+    }
+
+    @Test("PR-only records from before clone support load as pull requests")
+    func legacyPRRecordLoadsAsPullRequest() throws {
+        let fixture = WorkUnitFixture()
+        try FileManager.default.createDirectory(at: fixture.storageURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let id = UUID().uuidString
+        let worktreePath = fixture.reviewsDirectory
+            .appendingPathComponent("owner-repo-12-1A2B3C4D/worktree", isDirectory: true).path
+        let legacy: [String: Any] = [
+            "id": id,
+            "prURL": "https://github.com/owner/repo/pull/12",
+            "issueReference": NSNull(),
+            "title": "owner/repo #12",
+            "worktreePath": worktreePath,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "archivedAt": NSNull()
+        ]
+        try JSONSerialization.data(withJSONObject: [legacy]).write(to: fixture.storageURL)
+
+        let store = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory,
+                                  git: { _, _ in "" })
+        let unit = try #require(store.units.first)
+        let expectedID = try #require(UUID(uuidString: id))
+
+        #expect(unit.id == expectedID)
+        #expect(unit.kind == .pullRequest)
+        #expect(unit.sourceURL.absoluteString == "https://github.com/owner/repo/pull/12")
+        #expect(unit.worktreePath == worktreePath)
+
+        try? FileManager.default.removeItem(at: fixture.reviewsDirectory.deletingLastPathComponent())
     }
 
     @Test("selection ignores unknown ids and can be cleared")

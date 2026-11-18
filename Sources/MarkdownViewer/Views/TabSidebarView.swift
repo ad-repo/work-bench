@@ -103,7 +103,7 @@ enum SidebarItem: Identifiable {
         guard !trimmed.isEmpty else { return [] }
         return units.filter {
             $0.title.localizedCaseInsensitiveContains(trimmed)
-                || $0.prURL.absoluteString.localizedCaseInsensitiveContains(trimmed)
+                || $0.sourceURL.absoluteString.localizedCaseInsensitiveContains(trimmed)
                 || ($0.issueReference?.localizedCaseInsensitiveContains(trimmed) ?? false)
         }
     }
@@ -177,7 +177,7 @@ enum SidebarItem: Identifiable {
         case .browser(let browser): return browser.url.host ?? browser.url.absoluteString
         case .workUnit(let unit):
             if let issue = unit.issueReference, !issue.isEmpty { return issue }
-            return unit.prURL.absoluteString
+            return unit.sourceURL.absoluteString
         case .result(let file): return file.fileName
         }
     }
@@ -209,7 +209,8 @@ struct TabSidebarView: View {
     /// Review work units whose nested contents are collapsed; units start
     /// expanded so the tabs the review opened are visible.
     @State private var collapsedUnitIDs: Set<WorkUnit.ID> = []
-    @State private var isReviewWizardPresented = false
+    @State private var isNewWorkPresented = false
+    @State private var newWorkMode: NewWorkMode = .pullRequest
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
     private var isSearching: Bool { !trimmedQuery.isEmpty || activeLabelID != nil }
@@ -231,8 +232,8 @@ struct TabSidebarView: View {
         }
         .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
         .safeAreaInset(edge: .bottom) { bottomBar }
-        .sheet(isPresented: $isReviewWizardPresented) {
-            ReviewWizardView()
+        .sheet(isPresented: $isNewWorkPresented) {
+            NewWorkView(initialMode: newWorkMode)
         }
     }
 
@@ -332,7 +333,7 @@ struct TabSidebarView: View {
                     }
                 }
                 if !workUnits.archivedUnits.isEmpty {
-                    Section("Archived Reviews") {
+                    Section("Archived Work Units") {
                         ForEach(workUnits.archivedUnits) { unit in
                             workUnitRow(unit)
                         }
@@ -426,17 +427,23 @@ struct TabSidebarView: View {
         .background(.bar)
     }
 
-    /// The "New" button: the entry point for starting something new, with
-    /// the review workflow first.
+    /// The "New" button: the entry point for starting a clone or a pull
+    /// request review. Both flows open a terminal in a new worktree.
     private var newMenu: some View {
         Menu {
-            Button("Review PR…") { isReviewWizardPresented = true }
+            Button("Clone Repository…") { presentNewWork(.clone) }
+            Button("Review Pull Request…") { presentNewWork(.pullRequest) }
         } label: {
             Label("New", systemImage: "plus")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Start something new — the first workflow is reviewing a pull request")
+        .help("Clone a repository or review a pull request in a worktree")
+    }
+
+    private func presentNewWork(_ mode: NewWorkMode) {
+        newWorkMode = mode
+        isNewWorkPresented = true
     }
 
     /// The banner shown when saved reviews could not be read: the reviews
@@ -609,15 +616,15 @@ struct TabSidebarView: View {
     }
 }
 
-/// The label of a work unit row: icon, title, the PR or linked issue as the
-/// caption, and a button opening another terminal in the unit's worktree.
+/// The label of a work unit row: icon, title, the source or linked issue as
+/// the caption, and a button opening another terminal in the worktree.
 private struct WorkUnitRowLabel: View {
     @EnvironmentObject private var store: DocumentStore
     let unit: WorkUnit
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.branch")
+            Image(systemName: unit.kind == .clone ? "folder" : "arrow.triangle.branch")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(unit.title)
@@ -640,16 +647,16 @@ private struct WorkUnitRowLabel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open another terminal in this review's worktree")
-            .accessibilityLabel("New terminal in review \(unit.title)")
+            .help("Open another terminal in this work unit's worktree")
+            .accessibilityLabel("New terminal in work unit \(unit.title)")
         }
         .padding(.vertical, 2)
     }
 
-    /// The linked issue when the wizard recorded one, otherwise the PR URL.
+    /// The linked issue when one was recorded, otherwise the source URL.
     private var caption: String {
         if let issue = unit.issueReference, !issue.isEmpty { return issue }
-        return unit.prURL.absoluteString
+        return unit.sourceURL.absoluteString
     }
 }
 
@@ -835,8 +842,10 @@ private struct SidebarContextMenu: View {
     /// The work unit menu: the nested world's actions.
     @ViewBuilder
     private func workUnitMenu(_ unit: WorkUnit) -> some View {
-        Button("Open Pull Request") {
-            NSWorkspace.shared.open(unit.prURL)
+        if canOpenInBrowser(unit.sourceURL) {
+            Button(unit.kind == .pullRequest ? "Open Pull Request" : "Open Repository") {
+                NSWorkspace.shared.open(unit.sourceURL)
+            }
         }
         Button("New Terminal in Worktree") {
             store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
@@ -844,10 +853,12 @@ private struct SidebarContextMenu: View {
         Button("New Markdown in Worktree") {
             openNewMarkdown(in: unit)
         }
-        Button("New Browser in Worktree") {
-            // The unit's pull request is the page a review starts from, so
-            // the new browser tab opens on it; navigation stays in the tab.
-            store.openBrowserTab(url: unit.prURL, workUnitID: unit.id)
+        if canOpenInBrowser(unit.sourceURL) {
+            Button("New Browser in Worktree") {
+                // The unit's source page is where its work starts, so the new
+                // browser tab opens on it; navigation stays in the tab.
+                store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
+            }
         }
         Divider()
         Button("Reveal Worktree in Finder") {
@@ -903,6 +914,11 @@ private struct SidebarContextMenu: View {
                 Button("Close Terminal") { store.requestCloseTerminal(terminal.id) }
             }
         }
+    }
+
+    private func canOpenInBrowser(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
     }
 
     private func open() {

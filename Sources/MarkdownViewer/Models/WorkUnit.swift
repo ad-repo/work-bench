@@ -69,12 +69,15 @@ struct PullRequest: Equatable {
     }
 }
 
-/// One PR review: the nested world the wizard creates — its git worktree on
-/// disk, the terminals opened in it, and the metadata the wizard collected.
+/// One new-work unit: the nested world the New menu creates — its git
+/// worktree on disk, the terminals opened in it, and the metadata collected.
 struct WorkUnit: Identifiable, Codable, Equatable {
     let id: UUID
-    /// The pull request under review, as the wizard received it.
-    let prURL: URL
+    /// The pull request or repository the unit was created from. Older records
+    /// store this under the `prURL` key, which `CodingKeys` keeps readable.
+    let sourceURL: URL
+    /// Whether this unit came from a pull request or a plain clone.
+    let kind: WorkKind
     /// The optional Jira key or GitHub issue the reviewer linked, verbatim.
     var issueReference: String?
     /// The label shown in the sidebar, e.g. "owner/repo #123".
@@ -88,19 +91,46 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     var archivedAt: Date?
 
     init(id: UUID = UUID(),
-         prURL: URL,
+         sourceURL: URL,
+         kind: WorkKind = .pullRequest,
          issueReference: String? = nil,
          title: String,
          worktreePath: String,
          createdAt: Date = Date(),
          archivedAt: Date? = nil) {
         self.id = id
-        self.prURL = prURL
+        self.sourceURL = sourceURL
+        self.kind = kind
         self.issueReference = issueReference
         self.title = title
         self.worktreePath = worktreePath
         self.createdAt = createdAt
         self.archivedAt = archivedAt
+    }
+
+    /// Reads records saved before clone units existed. Those records are all
+    /// pull requests, so a missing kind means `.pullRequest`.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        sourceURL = try container.decode(URL.self, forKey: .sourceURL)
+        kind = try container.decodeIfPresent(WorkKind.self, forKey: .kind) ?? .pullRequest
+        issueReference = try container.decodeIfPresent(String.self, forKey: .issueReference)
+        title = try container.decode(String.self, forKey: .title)
+        worktreePath = try container.decode(String.self, forKey: .worktreePath)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case sourceURL = "prURL"
+        case kind
+        case issueReference
+        case title
+        case worktreePath
+        case createdAt
+        case archivedAt
     }
 
     /// The worktree directory as a URL.

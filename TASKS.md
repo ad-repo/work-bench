@@ -229,3 +229,21 @@
       all targets green)
 - [ ] CI on this PR stays green (the new Xcode-selection and version-assert
       steps run for the first time here)
+
+# New Work: Clone or Pull Request
+
+- [x] Define a work-origin model that parses a repository URL or a GitHub PR
+      URL and carries the kind, source URL, clone URL and sidebar title
+- [x] Generalize `WorkUnit` and persistence to represent both clone and PR
+      units, decoding existing PR-only records without migration
+- [x] Add a store creation path that clones into a managed worktree for both
+      kinds (PR also fetches its head) and selects/persists the new unit
+- [x] Replace the sidebar New menu's single PR entry with Clone Repository…
+      and Review Pull Request… entries backed by one mode-aware sheet
+- [x] Open a terminal in the new unit's worktree for both flows; keep the PR
+      opening its page in the browser
+- [x] Update the sidebar and overview to label clone units as repositories
+      instead of pull requests
+- [x] Tests: clone/PR parsing, both creation paths, invalid input, git
+      failure cleanup, and legacy-record decoding
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
