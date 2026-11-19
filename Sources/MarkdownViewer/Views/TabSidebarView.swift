@@ -1083,46 +1083,36 @@ private struct SidebarContextMenu: View {
 
     var body: some View {
         if let unit = item.workUnit {
-            if unit.kind == .group {
-                groupMenu(unit)
-            } else {
-                workUnitMenu(unit)
-            }
+            nestMenu(unit)
         } else {
             tabMenu
         }
     }
 
-    /// The empty-group menu: the same add actions a worktree group offers,
-    /// plus rename, label and delete, without requiring a worktree.
+    /// The one context menu for every nest. Its sections adapt to whether the
+    /// unit owns a worktree, but there is a single implementation for empty
+    /// groups and git-backed reviews.
     @ViewBuilder
-    private func groupMenu(_ unit: WorkUnit) -> some View {
-        GroupAddMenuItems(unit: unit)
-        Divider()
-        Button("Rename Group…") { promptForRename(unit) }
-        Menu("Labels") { GroupLabelMenuItems(unit: unit) }
-        Divider()
-        Button("Delete Group…", role: .destructive) { confirmDelete(unit) }
-    }
+    private func nestMenu(_ unit: WorkUnit) -> some View {
+        let actions = NestMenuActions.for(unit,
+                                          canOpenSourceInBrowser: canOpenInBrowser(unit.sourceURL))
 
-    /// The work unit menu: the nested world's actions.
-    @ViewBuilder
-    private func workUnitMenu(_ unit: WorkUnit) -> some View {
-        Menu("Labels") { GroupLabelMenuItems(unit: unit) }
-        Divider()
-        if canOpenInBrowser(unit.sourceURL) {
+        if actions.showsOpenSource {
             Button(unit.kind == .pullRequest ? "Open Pull Request" : "Open Repository") {
                 NSWorkspace.shared.open(unit.sourceURL)
             }
         }
-        if unit.hasWorktree {
+        if actions.showsGroupAdd {
+            GroupAddMenuItems(unit: unit)
+        }
+        if actions.showsWorktreeActions {
             Button("New Terminal in Worktree") {
                 store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
             }
             Button("New Markdown in Worktree") {
                 openNewMarkdown(in: unit)
             }
-            if canOpenInBrowser(unit.sourceURL) {
+            if actions.showsOpenSource {
                 Button("New Browser in Worktree") {
                     // The unit's source page is where its work starts, so the new
                     // browser tab opens on it; navigation stays in the tab.
@@ -1140,16 +1130,26 @@ private struct SidebarContextMenu: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(unit.worktreePath, forType: .string)
             }
-            Divider()
         }
-        if unit.isArchived {
-            Button("Restore Review") {
-                workUnits.unarchive(unit.id)
-                workUnits.select(unit.id)
-            }
-        } else {
-            Button("Archive Review") {
-                workUnits.archive(unit.id)
+
+        Divider()
+        Menu("Labels") { GroupLabelMenuItems(unit: unit) }
+        if actions.showsGroupManagement {
+            Button("Rename Group…") { promptForRename(unit) }
+            Divider()
+            Button("Delete Group…", role: .destructive) { confirmDelete(unit) }
+        }
+        if actions.showsArchive {
+            Divider()
+            if unit.isArchived {
+                Button("Restore Review") {
+                    workUnits.unarchive(unit.id)
+                    workUnits.select(unit.id)
+                }
+            } else {
+                Button("Archive Review") {
+                    workUnits.archive(unit.id)
+                }
             }
         }
     }
@@ -1269,6 +1269,26 @@ private struct SidebarContextMenu: View {
             alert.addButton(withTitle: "OK")
             alert.runModal()
         }
+    }
+}
+
+/// Which sections the single nest context menu shows, derived from the nest's
+/// capabilities so the view has no second menu implementation to keep in sync.
+struct NestMenuActions: Equatable {
+    var showsOpenSource = false
+    var showsGroupAdd = false
+    var showsWorktreeActions = false
+    var showsGroupManagement = false
+    var showsArchive = false
+
+    static func `for`(_ unit: WorkUnit, canOpenSourceInBrowser: Bool) -> Self {
+        let hasWorktree = unit.hasWorktree
+        return Self(
+            showsOpenSource: hasWorktree && canOpenSourceInBrowser,
+            showsGroupAdd: !hasWorktree,
+            showsWorktreeActions: hasWorktree,
+            showsGroupManagement: !hasWorktree,
+            showsArchive: hasWorktree)
     }
 }
 

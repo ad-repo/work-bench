@@ -72,6 +72,27 @@ final class BrowserSession: NSObject, ObservableObject {
     func goForward() { view.goForward() }
     func reload() { view.reload() }
 
+    /// Navigates the pane to a URL typed in the address field. Clearing the
+    /// old failure immediately keeps a dead page's overlay from covering the
+    /// new navigation while it loads.
+    func load(_ url: URL) {
+        loadError = nil
+        view.load(URLRequest(url: url))
+    }
+
+    /// Turns address-bar input into a page URL. Bare domains get `https://`;
+    /// only web schemes with a host are accepted, so the field cannot navigate
+    /// to `file:` URLs or hand an arbitrary scheme to a system handler.
+    static func normalizedURL(from input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://" + trimmed
+        guard let url = URL(string: candidate),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil else { return nil }
+        return url
+    }
+
     /// Stops loading and blanks the page so a closed tab releases its
     /// resources.
     func stop() {

@@ -394,3 +394,21 @@
 - [x] Update existing terminal tests and add regressions for document/worktree
       path leakage and the home default
 - [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Browser URL Input
+
+- [x] Add an editable address field with Return/Go navigation to the browser
+      pane header
+- [x] Normalize bare domains to https, allow only http/https and show an
+      invalid-address error
+- [x] Add tests for valid, bare-domain and rejected URL input
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Single Nest Context Menu
+
+- [x] Replace the separate empty-group and work-unit context-menu builders
+      with one menu that adapts to the nest's capabilities
+- [x] Keep add, labels, worktree utilities, archive and delete actions in that
+      one menu without showing worktree-only actions for empty groups
+- [x] Add or update sidebar tests for the unified nest menu
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
