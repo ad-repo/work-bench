@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The detail column for a selected work unit: what the New menu recorded,
-/// where its worktree lives, and the actions on the unit.
+/// The detail column for a selected group: its metadata and actions. Empty
+/// groups organize open files; the other kinds also own a git worktree.
 struct ReviewOverviewView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var store: DocumentStore
@@ -10,6 +10,8 @@ struct ReviewOverviewView: View {
 
     @State private var isDeleteConfirmPresented = false
     @State private var deleteError: String?
+
+    private var isEmptyGroup: Bool { unit.kind == .group }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,19 +33,19 @@ struct ReviewOverviewView: View {
             }
         }
         .frame(minWidth: 380, idealWidth: 720, minHeight: 300)
-        .confirmationDialog("Delete this work unit?",
+        .confirmationDialog(confirmationTitle,
                             isPresented: $isDeleteConfirmPresented,
                             titleVisibility: .visible) {
-            Button("Delete Work Unit and Worktree", role: .destructive) { delete() }
+            Button(confirmationAction, role: .destructive) { delete() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browsers nested in it will be closed. This cannot be undone.")
+            Text(confirmationMessage)
         }
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.triangle.branch")
+            Image(systemName: isEmptyGroup ? "rectangle.3.group" : "arrow.triangle.branch")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(unit.title)
@@ -63,6 +65,7 @@ struct ReviewOverviewView: View {
 
     private var subtitle: String {
         switch (unit.kind, unit.isArchived) {
+        case (.group, _): return "Empty group"
         case (.pullRequest, true): return "Archived review"
         case (.pullRequest, false): return "Pull request review"
         case (.clone, true): return "Archived clone"
@@ -73,20 +76,28 @@ struct ReviewOverviewView: View {
     /// The New menu's inputs and their results, as read-only rows.
     @ViewBuilder
     private var factRows: some View {
-        if canOpenSourceInBrowser {
-            factRow(sourceLabel, value: unit.sourceURL.absoluteString,
-                    help: "Open \(sourceLabel.lowercased()) in your browser") {
-                openSourceInBrowser()
-            }
+        if isEmptyGroup {
+            let count = store.documents(inWorkUnit: unit.id).count
+            factRow("Files", value: count == 1 ? "1 open file" : "\(count) open files", action: nil)
+            factRow("Worktree", value: "None — drag files onto this group in the sidebar", action: nil)
         } else {
-            factRow(sourceLabel, value: unit.sourceURL.absoluteString, action: nil)
-        }
-        if let issue = unit.issueReference, !issue.isEmpty {
-            factRow("Linked issue", value: issue, action: nil)
-        }
-        factRow("Worktree", value: unit.worktreePath,
-                help: "Reveal the worktree in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
+            if canOpenSourceInBrowser {
+                factRow(sourceLabel, value: unit.sourceURL.absoluteString,
+                        help: "Open \(sourceLabel.lowercased()) in your browser") {
+                    openSourceInBrowser()
+                }
+            } else {
+                factRow(sourceLabel, value: unit.sourceURL.absoluteString, action: nil)
+            }
+            if let issue = unit.issueReference, !issue.isEmpty {
+                factRow("Linked issue", value: issue, action: nil)
+            }
+            if unit.hasWorktree {
+                factRow("Worktree", value: unit.worktreePath,
+                        help: "Reveal the worktree in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
+                }
+            }
         }
     }
 
@@ -118,45 +129,76 @@ struct ReviewOverviewView: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                if canOpenSourceInBrowser {
+                if isEmptyGroup {
+                    GroupAddMenu(unit: unit)
+                        .menuStyle(.borderlessButton)
                     Button {
-                        openSourceInBrowser()
+                        promptForRename()
                     } label: {
-                        Label("Open in Browser", systemImage: "safari")
+                        Label("Rename Group…", systemImage: "pencil")
                     }
-                }
-                Button {
-                    store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
-                } label: {
-                    Label("New Terminal in Worktree", systemImage: "terminal")
+                    Menu {
+                        GroupLabelMenuItems(unit: unit)
+                    } label: {
+                        Label("Labels", systemImage: "tag")
+                    }
+                    .menuStyle(.borderlessButton)
+                } else {
+                    if canOpenSourceInBrowser {
+                        Button {
+                            openSourceInBrowser()
+                        } label: {
+                            Label("Open in Browser", systemImage: "safari")
+                        }
+                    }
+                    if unit.hasWorktree {
+                        Button {
+                            store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+                        } label: {
+                            Label("New Terminal in Worktree", systemImage: "terminal")
+                        }
+                        Button {
+                            store.openFileBrowser(rootURL: unit.worktreeURL, workUnitID: unit.id)
+                        } label: {
+                            Label("Browse Worktree", systemImage: "folder")
+                        }
+                    }
+                    Menu {
+                        GroupLabelMenuItems(unit: unit)
+                    } label: {
+                        Label("Labels", systemImage: "tag")
+                    }
+                    .menuStyle(.borderlessButton)
                 }
             }
             HStack(spacing: 12) {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
-                }
-                if unit.isArchived {
+                if unit.hasWorktree {
                     Button {
-                        workUnits.unarchive(unit.id)
-                        workUnits.select(unit.id)
+                        NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
                     } label: {
-                        Label("Restore Review", systemImage: "arrow.uturn.backward")
+                        Label("Reveal in Finder", systemImage: "folder")
                     }
-                } else {
-                    Button {
-                        workUnits.archive(unit.id)
-                    } label: {
-                        Label("Archive Review", systemImage: "archivebox")
+                    if unit.isArchived {
+                        Button {
+                            workUnits.unarchive(unit.id)
+                            workUnits.select(unit.id)
+                        } label: {
+                            Label("Restore Review", systemImage: "arrow.uturn.backward")
+                        }
+                    } else {
+                        Button {
+                            workUnits.archive(unit.id)
+                        } label: {
+                            Label("Archive Review", systemImage: "archivebox")
+                        }
+                        .help("Archiving saves the review away but keeps its worktree on disk")
                     }
-                    .help("Archiving saves the review away but keeps its worktree on disk")
                 }
                 Spacer()
                 Button(role: .destructive) {
                     isDeleteConfirmPresented = true
                 } label: {
-                    Label("Delete…", systemImage: "trash")
+                    Label(isEmptyGroup ? "Delete Group…" : "Delete…", systemImage: "trash")
                 }
             }
         }
@@ -171,32 +213,74 @@ struct ReviewOverviewView: View {
         return scheme == "http" || scheme == "https"
     }
 
+    private var confirmationTitle: String {
+        isEmptyGroup ? "Delete this group?" : "Delete this work unit?"
+    }
+
+    private var confirmationAction: String {
+        isEmptyGroup ? "Delete Group" : "Delete Work Unit and Worktree"
+    }
+
+    private var confirmationMessage: String {
+        if isEmptyGroup {
+            "The group will be removed. Its files stay open at the top level."
+        } else if unit.hasWorktree {
+            "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
+        } else {
+            "The work unit will be removed. Its open files stay on disk."
+        }
+    }
+
     private func openSourceInBrowser() {
         // The same in-app tab "New Browser in Worktree" opens, nested under
         // the unit — not a second, external routing for the same source page.
         store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
     }
 
-    /// Deletes the review: the record and the worktree go first, and its
-    /// nested tabs close only once the removal has succeeded (the
-    /// confirmation above says they will) — a failed removal keeps the
-    /// review in place and selected, so the error below stays on screen and
-    /// the delete can be retried.
+    private func promptForRename() {
+        let alert = NSAlert()
+        alert.messageText = "Rename Group"
+        alert.informativeText = "Enter a new name for this group."
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.stringValue = unit.title
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        workUnits.rename(unit.id, to: field.stringValue)
+    }
+
+    /// Deletes the group record or worktree. Empty groups leave their files
+    /// open and unnested; git-backed units close every nested tab only once
+    /// the directory removal has succeeded, so a failure keeps the review in
+    /// place and lets the user retry.
     private func delete() {
         deleteError = nil
+        let nestedDocuments = store.documents(inWorkUnit: unit.id)
         do {
             try workUnits.delete(unit.id)
+            if store.selectedChatWorkUnitID == unit.id {
+                store.deselectChat()
+            }
+            if isEmptyGroup {
+                store.unnestDocuments(inWorkUnit: unit.id)
+                return
+            }
             for terminal in store.terminals where terminal.workUnitID == unit.id {
                 store.closeTerminal(terminal.id)
             }
             for browser in store.browsers where browser.workUnitID == unit.id {
                 store.closeBrowser(browser.id)
             }
-            for document in store.documents where document.workUnitID == unit.id {
+            for fileBrowser in store.fileBrowsers where fileBrowser.workUnitID == unit.id {
+                store.closeFileBrowser(fileBrowser.id)
+            }
+            for document in nestedDocuments {
                 store.close(document.id)
             }
         } catch {
-            let message = "The review's files could not be removed: \(error.localizedDescription)"
+            let message = "The work unit's files could not be removed: \(error.localizedDescription)"
             deleteError = message
             // The user just confirmed a destructive action; the failure has
             // to reach assistive technology too, the way the wizard's

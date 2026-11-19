@@ -247,3 +247,150 @@
 - [x] Tests: clone/PR parsing, both creation paths, invalid input, git
       failure cleanup, and legacy-record decoding
 - [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Worktree File Browser Tabs
+
+- [x] Add `FileBrowserTab`, `FileEntry` and a `FileBrowserSession` that owns
+      directory navigation, selection, search and hidden-file state
+- [x] Add file-browser lifecycle to `DocumentStore`: open/select/close,
+      nested-unit lookup, session cache, and opening selected files into the
+      tab's work unit
+- [x] Make New open a file-browser tab beside the terminal while leaving the
+      terminal focused, and add browse actions to the work-unit overview and
+      context menu
+- [x] Add `FileBrowserPane` with folder navigation, search, hidden-file
+      toggle, double-click open/navigate and multi-file Open Selected
+- [x] Wire file browsers into sidebar rows/search, detail-column precedence,
+      selection coordinator, ⌘W/⌘R labels, close fallbacks and tab cycling
+- [x] Tests: lifecycle/selection/nesting, directory navigation and filtering,
+      nested file opening, sidebar rows/search, cycling and New workflow
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Worktree Context Menu Placement
+
+- [x] Move Browse Worktree next to Reveal Worktree in Finder in the work-unit
+      context menu
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Full Artifact Persistence
+
+- [x] Add backward-compatible snapshot models for terminal, web-browser and
+      file-browser tabs plus the visible-tab selection
+- [x] Capture every nested artifact and current pane state in saved views and
+      session save
+- [x] Restore every artifact and the selection from saved views and session
+      restore, keeping existing terminal shells running
+- [x] Allow saving a view when only pane tabs are open and update the menu's
+      count/gating
+- [x] Tests: saved-view round-trip, nesting and selection, session round-trip,
+      legacy compatibility and live-terminal preservation
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Worktree Markdown Restore
+
+- [x] Add regression tests that create a Markdown file in a work unit, save a
+      view/session, restore, and assert the nested tab returns
+- [x] Add a failing test showing a newly created Markdown tab must be written
+      to the relaunch session immediately, not only on app termination
+- [x] Inject the session defaults into `DocumentStore` and persist session
+      state whenever documents, panes or selection change
+- [x] Verify legacy views and pane-only views still restore correctly
+- [x] Run `swift build` / `swift test` and rebuild the `dist` app bundle
+
+# Markdown And Text Editing
+
+- [x] Add working-copy/dirty state and editor mode to documents, plus store
+      actions for editing, saving, reverting and dirty-safe reload
+- [x] Add a source/preview toggle, editable source view, dirty header, save
+      button and Cmd+S/Revert commands
+- [x] Show unsaved state in sidebar rows and confirm before closing or
+      reverting a dirty document
+- [x] Tests: Markdown and text save round-trips, dirty tracking, live preview,
+      external-change protection, save failure and dirty-close confirmation
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Remove View Mode Label
+
+- [x] Hide the visible View mode picker title while keeping the segmented
+      control and its accessibility label
+- [x] Run `swift build` / `swift test` and rebuild the `dist` app bundle
+
+# Distinct Worktree Pane Titles
+
+- [x] Give worktree file browsers the title “Worktree Files” and worktree
+      terminals the fixed title “Worktree Console” when opened from the New
+      flow, work-unit context menu, overview, or ⌘T
+- [x] Preserve the fixed Console title through shell title updates and saved
+      view/session restore
+- [x] Add tests for the two titles and for Console title persistence
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Nestable Group Discuss
+
+- [x] Add document/work-unit chat scope and context models; let `ChatStore`
+      keep separate conversations per scope without breaking document chats
+- [x] Add bounded worktree file access: index text files and attach files a
+      prompt names, alongside the open documents already used as context
+- [x] Add group Discuss selection to `DocumentStore` and saved-view/session
+      state, clearing it when a document or pane is selected
+- [x] Add a Discuss row inside each work-unit disclosure group and wire its
+      sidebar selection/visibility
+- [x] Scope `ChatSidebarView` and `MainView` to the selected group while
+      showing the group overview in the detail column
+- [x] Tests: scope separation, worktree file access, nested row/selection and
+      persistence
+- [x] Persist group chat transcripts by work-unit ID across relaunch, with
+      isolated storage in tests
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Persist All Chat Conversations
+
+- [x] Persist document conversations alongside group conversations
+- [x] Restore both conversation kinds on launch
+- [x] Add a document-chat relaunch/clear test
+- [x] Run `swift build` / `swift test` and rebuild the signed app bundle
+
+# Empty Group Add Actions
+
+- [x] Add store paths for adding files to a chosen group, creating a named
+      Markdown file at a chosen location, and opening a terminal in a group
+- [x] Add a reusable group "add" menu with files, Markdown, browser, terminal
+      and folder-browser actions
+- [x] Wire the add actions into the empty-group context menu and overview
+- [x] Keep a terminal added to an empty group from taking the fixed
+      “Worktree Console” title
+- [x] Tests: named Markdown creation, group terminal nesting, and adding files
+      to a chosen group
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Empty Nesting Groups
+
+- [x] Add a group work-unit kind with optional source/worktree and persisted
+      label IDs, decoding existing records without migration
+- [x] Add store operations to create, rename, label and delete empty groups
+      without touching the filesystem
+- [x] Let open documents move between groups/top level, including drops of
+      file URLs onto group rows
+- [x] Add a New Empty Group sheet and sidebar entry
+- [x] Show group labels, label menus and drag/drop targets in the sidebar, and
+      include group labels in search
+- [x] Make the overview, pane actions and group chat work without a worktree;
+      deleting a group unnests its documents instead of closing them
+- [x] Tests: group creation/persistence, document moves, label persistence,
+      sidebar identities/search and group-safe overview state
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Scoped Console Paths
+
+- [x] Fix the terminal path rule: a worktree URL belongs only to the nest that
+      opened it; a standalone console with no URL opens in the user's home
+- [x] Remove the selected-document folder fallback from plain new terminals,
+      group terminals and the new-terminal help text
+- [x] Update existing terminal tests and add regressions for document/worktree
+      path leakage and the home default
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle

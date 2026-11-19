@@ -32,22 +32,28 @@ enum SidebarSort: String, CaseIterable, Identifiable {
     }
 }
 
-/// A row in the sidebar: an open tab (document, terminal or browser), a
-/// review work unit, or a search result for a file that is not currently
-/// open.
+/// A row in the sidebar: an open tab (document, terminal, web browser or
+/// file browser), a review work unit, or a search result for a file that is
+/// not currently open.
 enum SidebarItem: Identifiable {
     case open(OpenDocument, [String])
     case terminal(TerminalTab)
     case browser(BrowserTab)
+    case fileBrowser(FileBrowserTab)
     case workUnit(WorkUnit)
+    case groupChat(WorkUnit)
     case result(LabeledFile)
 
     /// Prefix marking a terminal tab row.
     static let terminalIDPrefix = "terminal:"
-    /// Prefix marking a browser tab row.
+    /// Prefix marking a web browser tab row.
     static let browserIDPrefix = "browser:"
+    /// Prefix marking a file-browser tab row.
+    static let fileBrowserIDPrefix = "filebrowser:"
     /// Prefix marking a review work unit row.
     static let workUnitIDPrefix = "workunit:"
+    /// Prefix marking a work unit's nested Discuss row.
+    static let groupChatIDPrefix = "chat:"
 
     /// The row identity encoding a terminal tab: the sidebar's List
     /// selection bridges through String, so the prefix distinguishes
@@ -73,6 +79,17 @@ enum SidebarItem: Identifiable {
         return UUID(uuidString: String(rowID.dropFirst(browserIDPrefix.count)))
     }
 
+    /// The row identity encoding a file-browser tab.
+    static func fileBrowserRowID(for id: FileBrowserTab.ID) -> String {
+        fileBrowserIDPrefix + id.uuidString
+    }
+
+    /// The file-browser tab id encoded in a row identity, if the row is one.
+    static func fileBrowserID(fromRowID rowID: String) -> FileBrowserTab.ID? {
+        guard rowID.hasPrefix(fileBrowserIDPrefix) else { return nil }
+        return UUID(uuidString: String(rowID.dropFirst(fileBrowserIDPrefix.count)))
+    }
+
     /// The row identity encoding a review work unit.
     static func workUnitRowID(for id: WorkUnit.ID) -> String {
         workUnitIDPrefix + id.uuidString
@@ -82,6 +99,17 @@ enum SidebarItem: Identifiable {
     static func workUnitID(fromRowID rowID: String) -> WorkUnit.ID? {
         guard rowID.hasPrefix(workUnitIDPrefix) else { return nil }
         return UUID(uuidString: String(rowID.dropFirst(workUnitIDPrefix.count)))
+    }
+
+    /// The row identity encoding a work unit's nested Discuss conversation.
+    static func groupChatRowID(for id: WorkUnit.ID) -> String {
+        groupChatIDPrefix + id.uuidString
+    }
+
+    /// The work unit id encoded in a group Discuss row identity, if any.
+    static func groupChatID(fromRowID rowID: String) -> WorkUnit.ID? {
+        guard rowID.hasPrefix(groupChatIDPrefix) else { return nil }
+        return UUID(uuidString: String(rowID.dropFirst(groupChatIDPrefix.count)))
     }
 
     /// The terminal tabs a sidebar search surfaces: terminals match by title
@@ -96,15 +124,20 @@ enum SidebarItem: Identifiable {
         }
     }
 
-    /// The review work units a sidebar search surfaces: units match by title,
-    /// PR URL or linked issue. Like terminals, an empty query excludes them.
-    static func workUnits(matchingQuery query: String, in units: [WorkUnit]) -> [WorkUnit] {
+    /// The groups a sidebar search surfaces: units match by title, source URL,
+    /// linked issue or attached label names. Like terminals, an empty query
+    /// excludes them — label-only filtering is handled by the caller.
+    static func workUnits(matchingQuery query: String,
+                          in units: [WorkUnit],
+                          labelNamesByID: [UUID: String] = [:]) -> [WorkUnit] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return [] }
-        return units.filter {
-            $0.title.localizedCaseInsensitiveContains(trimmed)
-                || $0.sourceURL.absoluteString.localizedCaseInsensitiveContains(trimmed)
-                || ($0.issueReference?.localizedCaseInsensitiveContains(trimmed) ?? false)
+        return units.filter { unit in
+            let source = unit.kind == .group ? "" : unit.sourceURL.absoluteString
+            return unit.title.localizedCaseInsensitiveContains(trimmed)
+                || source.localizedCaseInsensitiveContains(trimmed)
+                || (unit.issueReference?.localizedCaseInsensitiveContains(trimmed) ?? false)
+                || unit.labelIDs.contains { labelNamesByID[$0]?.localizedCaseInsensitiveContains(trimmed) == true }
         }
     }
 
@@ -120,12 +153,26 @@ enum SidebarItem: Identifiable {
         }
     }
 
+    /// The file browsers a sidebar search surfaces: they match by title or
+    /// root path and, like the other pane tabs, only appear for text queries.
+    static func fileBrowsers(matchingQuery query: String,
+                             in browsers: [FileBrowserTab]) -> [FileBrowserTab] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return [] }
+        return browsers.filter {
+            $0.title.localizedCaseInsensitiveContains(trimmed)
+                || $0.rootURL.path.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+
     var id: String {
         switch self {
         case .open(let document, _): return document.url.path
         case .terminal(let terminal): return Self.terminalRowID(for: terminal.id)
         case .browser(let browser): return Self.browserRowID(for: browser.id)
+        case .fileBrowser(let browser): return Self.fileBrowserRowID(for: browser.id)
         case .workUnit(let unit): return Self.workUnitRowID(for: unit.id)
+        case .groupChat(let unit): return Self.groupChatRowID(for: unit.id)
         case .result(let file): return file.path
         }
     }
@@ -135,7 +182,9 @@ enum SidebarItem: Identifiable {
         case .open(let document, _): return document.url.path
         case .terminal(let terminal): return terminal.workingDirectory.path
         case .browser(let browser): return browser.url.absoluteString
+        case .fileBrowser(let browser): return browser.rootURL.path
         case .workUnit(let unit): return unit.worktreePath
+        case .groupChat(let unit): return unit.worktreePath
         case .result(let file): return file.path
         }
     }
@@ -155,8 +204,18 @@ enum SidebarItem: Identifiable {
         return nil
     }
 
+    var fileBrowser: FileBrowserTab? {
+        if case .fileBrowser(let browser) = self { return browser }
+        return nil
+    }
+
     var workUnit: WorkUnit? {
         if case .workUnit(let unit) = self { return unit }
+        return nil
+    }
+
+    var groupChatUnit: WorkUnit? {
+        if case .groupChat(let unit) = self { return unit }
         return nil
     }
 
@@ -165,7 +224,9 @@ enum SidebarItem: Identifiable {
         case .open(let document, _): return document.title
         case .terminal(let terminal): return terminal.title
         case .browser(let browser): return browser.title
+        case .fileBrowser(let browser): return browser.title
         case .workUnit(let unit): return unit.title
+        case .groupChat: return "Discuss"
         case .result(let file): return file.displayName
         }
     }
@@ -175,9 +236,14 @@ enum SidebarItem: Identifiable {
         case .open(let document, _): return document.fileName
         case .terminal(let terminal): return terminal.workingDirectory.lastPathComponent
         case .browser(let browser): return browser.url.host ?? browser.url.absoluteString
+        case .fileBrowser(let browser):
+            return browser.rootURL.lastPathComponent.isEmpty
+                ? browser.title
+                : browser.rootURL.lastPathComponent
         case .workUnit(let unit):
             if let issue = unit.issueReference, !issue.isEmpty { return issue }
-            return unit.sourceURL.absoluteString
+            return unit.kind == .group ? "Empty group" : unit.sourceURL.absoluteString
+        case .groupChat(let unit): return unit.title
         case .result(let file): return file.fileName
         }
     }
@@ -187,7 +253,9 @@ enum SidebarItem: Identifiable {
         case .open(_, let names): return names
         case .terminal: return []
         case .browser: return []
+        case .fileBrowser: return []
         case .workUnit: return []
+        case .groupChat: return []
         case .result(let file): return file.labels
         }
     }
@@ -202,6 +270,9 @@ struct TabSidebarView: View {
     @EnvironmentObject private var labels: LabelStore
     @EnvironmentObject private var savedViews: SavedViewStore
     @EnvironmentObject private var workUnits: WorkUnitStore
+    @EnvironmentObject private var chat: ChatStore
+
+    @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
     @State private var query = ""
     @State private var sort: SidebarSort = .openOrder
@@ -211,6 +282,9 @@ struct TabSidebarView: View {
     @State private var collapsedUnitIDs: Set<WorkUnit.ID> = []
     @State private var isNewWorkPresented = false
     @State private var newWorkMode: NewWorkMode = .pullRequest
+    @State private var isNewGroupPresented = false
+    /// The group a dragged file is hovering over, for visible drop feedback.
+    @State private var dropTargetUnitID: WorkUnit.ID?
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
     private var isSearching: Bool { !trimmedQuery.isEmpty || activeLabelID != nil }
@@ -235,6 +309,9 @@ struct TabSidebarView: View {
         .sheet(isPresented: $isNewWorkPresented) {
             NewWorkView(initialMode: newWorkMode)
         }
+        .sheet(isPresented: $isNewGroupPresented) {
+            NewGroupView()
+        }
     }
 
     // MARK: - Search & sort controls
@@ -243,7 +320,7 @@ struct TabSidebarView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search files, labels, terminals, or browsers", text: $query)
+            TextField("Search files, groups, labels, or tabs", text: $query)
                 .textFieldStyle(.plain)
             if !query.isEmpty {
                 Button {
@@ -288,7 +365,7 @@ struct TabSidebarView: View {
     private func activeFilterBar(_ label: FileLabel) -> some View {
         HStack(spacing: 6) {
             LabelPill(name: label.name, colorHex: label.colorHex)
-            Text("\(items.count) " + (items.count == 1 ? "file" : "files"))
+            Text("\(items.count) " + (items.count == 1 ? "item" : "items"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -345,10 +422,16 @@ struct TabSidebarView: View {
     }
 
     /// A work unit row: a disclosure group whose children are the unit's
-    /// documents, terminals and browsers, and whose label offers another
+    /// documents, terminals and browser tabs, and whose label offers another
     /// terminal in the worktree.
     private func workUnitRow(_ unit: WorkUnit) -> some View {
-        DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
+        let dropTarget = Binding(
+            get: { dropTargetUnitID == unit.id },
+            set: { dropTargetUnitID = $0 ? unit.id : nil }
+        )
+        return DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
+            SidebarRow(item: .groupChat(unit), onFilterLabel: filterByLabel)
+                .tag(SidebarItem.groupChatRowID(for: unit.id))
             ForEach(store.documents(inWorkUnit: unit.id)) { document in
                 SidebarRow(item: documentItem(document), onFilterLabel: filterByLabel)
                     .tag(document.url.path)
@@ -364,11 +447,19 @@ struct TabSidebarView: View {
                     .tag(SidebarItem.browserRowID(for: browser.id))
                     .contextMenu { SidebarContextMenu(item: .browser(browser)) }
             }
+            ForEach(store.fileBrowsers(inWorkUnit: unit.id)) { browser in
+                SidebarRow(item: .fileBrowser(browser), onFilterLabel: filterByLabel)
+                    .tag(SidebarItem.fileBrowserRowID(for: browser.id))
+                    .contextMenu { SidebarContextMenu(item: .fileBrowser(browser)) }
+            }
         } label: {
-            WorkUnitRowLabel(unit: unit)
+            WorkUnitRowLabel(unit: unit, isDropTarget: dropTarget)
         }
         .tag(SidebarItem.workUnitRowID(for: unit.id))
         .contextMenu { SidebarContextMenu(item: .workUnit(unit)) }
+        .onDrop(of: [.fileURL], isTargeted: dropTarget) { providers in
+            store.moveDroppedFiles(providers, to: unit.id)
+        }
     }
 
     /// A document's sidebar item, with its label names — shared by the
@@ -427,18 +518,21 @@ struct TabSidebarView: View {
         .background(.bar)
     }
 
-    /// The "New" button: the entry point for starting a clone or a pull
-    /// request review. Both flows open a terminal in a new worktree.
+    /// The "New" button: the entry point for a clone, a pull request review
+    /// or an empty group. Clone and review open panes in a worktree; a group
+    /// starts empty and collects files dropped onto its sidebar row.
     private var newMenu: some View {
         Menu {
             Button("Clone Repository…") { presentNewWork(.clone) }
             Button("Review Pull Request…") { presentNewWork(.pullRequest) }
+            Divider()
+            Button("New Empty Group…") { isNewGroupPresented = true }
         } label: {
             Label("New", systemImage: "plus")
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("Clone a repository or review a pull request in a worktree")
+        .help("Create a worktree-backed work unit or an empty group for open files")
     }
 
     private func presentNewWork(_ mode: NewWorkMode) {
@@ -469,7 +563,7 @@ struct TabSidebarView: View {
             Menu {
                 Section("Saved Views") {
                     ForEach(savedViews.views) { view in
-                        Button(view.name) { store.open(view) }
+                        Button(view.name) { store.requestOpen(view) }
                     }
                 }
                 Divider()
@@ -504,6 +598,12 @@ struct TabSidebarView: View {
                 if let browser = store.selectedBrowser {
                     return SidebarItem.browserRowID(for: browser.id)
                 }
+                if let browser = store.selectedFileBrowser {
+                    return SidebarItem.fileBrowserRowID(for: browser.id)
+                }
+                if let unitID = store.selectedChatWorkUnitID {
+                    return SidebarItem.groupChatRowID(for: unitID)
+                }
                 if let unit = workUnits.selectedWorkUnit {
                     return SidebarItem.workUnitRowID(for: unit.id)
                 }
@@ -511,8 +611,13 @@ struct TabSidebarView: View {
             },
             set: { id in
                 guard let id else { return }
-                if let unitID = SidebarItem.workUnitID(fromRowID: id) {
+                if let unitID = SidebarItem.groupChatID(fromRowID: id) {
                     workUnits.select(unitID)
+                    store.selectChat(in: unitID)
+                    chatVisible = true
+                } else if let unitID = SidebarItem.workUnitID(fromRowID: id) {
+                    workUnits.select(unitID)
+                    store.deselectChat()
                     // The overview takes the detail column from a visible
                     // terminal or browser, mirroring how selecting a
                     // document does.
@@ -523,6 +628,9 @@ struct TabSidebarView: View {
                 } else if let browserID = SidebarItem.browserID(fromRowID: id) {
                     workUnits.deselect()
                     store.selectBrowser(browserID)
+                } else if let browserID = SidebarItem.fileBrowserID(fromRowID: id) {
+                    workUnits.deselect()
+                    store.selectFileBrowser(browserID)
                 } else if let document = store.documents.first(where: { $0.url.path == id }) {
                     workUnits.deselect()
                     store.selectDocument(document.id)
@@ -553,15 +661,29 @@ struct TabSidebarView: View {
         // Browser tabs match by title or address; they carry no labels.
         results += SidebarItem.browsers(matchingQuery: trimmedQuery, in: store.browsers)
             .map { SidebarItem.browser($0) }
-        // Review work units match by title, PR URL or linked issue.
-        results += SidebarItem.workUnits(matchingQuery: trimmedQuery, in: workUnits.units)
-            .map { SidebarItem.workUnit($0) }
+        // File browsers match by title or root path.
+        results += SidebarItem.fileBrowsers(matchingQuery: trimmedQuery, in: store.fileBrowsers)
+            .map { SidebarItem.fileBrowser($0) }
+        // Groups match by title, source, issue and label. An active label
+        // filter narrows them to the groups carrying that label, the same way
+        // it narrows the file results above.
+        let labelNamesByID = Dictionary(uniqueKeysWithValues: labels.allLabels.map { ($0.id, $0.name) })
+        var matchingUnits = workUnits.units
+        if let id = activeLabelID {
+            matchingUnits = matchingUnits.filter { $0.labelIDs.contains(id) }
+        }
+        if !trimmedQuery.isEmpty {
+            matchingUnits = SidebarItem.workUnits(matchingQuery: trimmedQuery,
+                                                  in: matchingUnits,
+                                                  labelNamesByID: labelNamesByID)
+        }
+        results += matchingUnits.map { SidebarItem.workUnit($0) }
         return results
     }
 
     /// The non-search rows that are not nested under a live work unit:
-    /// documents and top-level terminals and browsers, in the chosen
-    /// order. A tab nested under a unit that has since been deleted —
+    /// documents and top-level pane tabs, in the chosen order. A tab nested
+    /// under a unit that has since been deleted —
     /// possible when a restored session outlives its review — falls back
     /// to the top-level list instead of disappearing.
     private var openItems: [SidebarItem] {
@@ -581,6 +703,9 @@ struct TabSidebarView: View {
         openItems += store.browsers
             .filter { isTopLevel($0.workUnitID) }
             .map { SidebarItem.browser($0) }
+        openItems += store.fileBrowsers
+            .filter { isTopLevel($0.workUnitID) }
+            .map { SidebarItem.fileBrowser($0) }
         return openItems
     }
 
@@ -596,8 +721,12 @@ struct TabSidebarView: View {
     /// The heading over the open-tab section: one stable name regardless of
     /// the tab mix, so the header the user learned never renames itself as
     /// terminals, browsers or reviews come and go.
-    static func sectionTitle(documentCount: Int, terminalCount: Int, browserCount: Int) -> String {
-        documentCount == 0 && terminalCount == 0 && browserCount == 0 ? "No Files" : "Open Tabs"
+    static func sectionTitle(documentCount: Int,
+                             terminalCount: Int,
+                             browserCount: Int,
+                             fileBrowserCount: Int = 0) -> String {
+        documentCount == 0 && terminalCount == 0 && browserCount == 0 && fileBrowserCount == 0
+            ? "No Files" : "Open Tabs"
     }
 
     private var sectionTitle: String {
@@ -606,7 +735,8 @@ struct TabSidebarView: View {
         }
         return Self.sectionTitle(documentCount: store.documents.count,
                                  terminalCount: store.terminals.count,
-                                 browserCount: store.browsers.count)
+                                 browserCount: store.browsers.count,
+                                 fileBrowserCount: store.fileBrowsers.count)
     }
 
     private func filterByLabel(_ name: String) {
@@ -616,15 +746,22 @@ struct TabSidebarView: View {
     }
 }
 
-/// The label of a work unit row: icon, title, the source or linked issue as
-/// the caption, and a button opening another terminal in the worktree.
+/// The label of a group row: icon, title, a caption, its label pills, and the
+/// action appropriate for its kind — a new terminal for worktrees, a Labels
+/// menu for empty groups.
 private struct WorkUnitRowLabel: View {
     @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var labels: LabelStore
     let unit: WorkUnit
+    var isDropTarget: Binding<Bool> = .constant(false)
+
+    private var labelNames: [String] {
+        unit.labelIDs.compactMap { labels.label(id: $0)?.name }.sorted()
+    }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: unit.kind == .clone ? "folder" : "arrow.triangle.branch")
+            Image(systemName: iconName)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(unit.title)
@@ -635,28 +772,59 @@ private struct WorkUnitRowLabel: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if !labelNames.isEmpty {
+                    LabelPills(names: labelNames)
+                }
             }
             Spacer(minLength: 4)
-            Button {
-                store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(4)
-                    .contentShape(Rectangle())
+            if unit.hasWorktree {
+                Button {
+                    store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open another terminal in this work unit's worktree")
+                .accessibilityLabel("New terminal in work unit \(unit.title)")
+            } else {
+                Menu {
+                    GroupLabelMenuItems(unit: unit)
+                } label: {
+                    Image(systemName: "tag")
+                        .font(.system(size: 11))
+                        .padding(2)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Labels for \(unit.title)")
+                .accessibilityLabel("Labels for group \(unit.title)")
             }
-            .buttonStyle(.plain)
-            .help("Open another terminal in this work unit's worktree")
-            .accessibilityLabel("New terminal in work unit \(unit.title)")
         }
         .padding(.vertical, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(Color.accentColor, lineWidth: isDropTarget.wrappedValue ? 2 : 0)
+        )
     }
 
-    /// The linked issue when one was recorded, otherwise the source URL.
+    private var iconName: String {
+        switch unit.kind {
+        case .group: return "rectangle.3.group"
+        case .clone: return "folder"
+        case .pullRequest: return "arrow.triangle.branch"
+        }
+    }
+
+    /// The linked issue, source URL or a plain description for an empty group.
     private var caption: String {
         if let issue = unit.issueReference, !issue.isEmpty { return issue }
-        return unit.sourceURL.absoluteString
+        return unit.kind == .group ? "Empty group" : unit.sourceURL.absoluteString
     }
 }
 
@@ -671,6 +839,10 @@ private struct SidebarRow: View {
             terminalRow(terminal)
         } else if let browser = item.browser {
             browserRow(browser)
+        } else if let browser = item.fileBrowser {
+            fileBrowserRow(browser)
+        } else if let unit = item.groupChatUnit {
+            groupChatRow(unit)
         } else if let unit = item.workUnit {
             // The search-mode rendering; the tree nests work units through
             // `TabSidebarView.workUnitRow(_:)` instead.
@@ -765,15 +937,90 @@ private struct SidebarRow: View {
         return "Close browser \(index + 1) of \(store.browsers.count): \(browser.title)"
     }
 
-    /// The document tab and search result row.
+    /// The file-browser tab row: folder icon, title, root directory and a
+    /// close button.
+    private func fileBrowserRow(_ browser: FileBrowserTab) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(browser.title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(browser.rootURL.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            Button {
+                store.closeFileBrowser(browser.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close file browser tab")
+            .accessibilityLabel(closeLabel(for: browser))
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// The nested Discuss row for one work unit. It is a conversation, not a
+    /// tab: selecting it shows the group's overview and scopes the right-hand
+    /// panel to every document open under the unit.
+    private func groupChatRow(_ unit: WorkUnit) -> some View {
+        let documentCount = store.documents(inWorkUnit: unit.id).count
+        return HStack(spacing: 8) {
+            Image(systemName: "bubble.left.and.text.bubble.right")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Discuss")
+                    .lineLimit(1)
+                Text(documentCount == 1 ? "1 document in this group"
+                                        : "\(documentCount) documents in this group")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.vertical, 2)
+        .accessibilityLabel("Discuss \(unit.title) group")
+    }
+
+    /// Close buttons need names unique per file browser, mirroring the other
+    /// pane rows: titles are not unique, so the label carries the ordinal.
+    private func closeLabel(for browser: FileBrowserTab) -> String {
+        guard let index = store.fileBrowsers.firstIndex(where: { $0.id == browser.id }) else {
+            return "Close file browser \(browser.title)"
+        }
+        return "Close file browser \(index + 1) of \(store.fileBrowsers.count): \(browser.title)"
+    }
+
+    /// The document tab and search result row. File rows are draggable so an
+    /// open document can be dropped onto a group to nest it there.
+    @ViewBuilder
     private var tabRow: some View {
         HStack(spacing: 8) {
             Image(systemName: item.document != nil ? "doc.text" : "doc.text.magnifyingglass")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    Text(item.title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let document = item.document, document.isDirty {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 7))
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("Unsaved changes in \(document.fileName)")
+                    }
+                }
                 Text(item.fileName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -796,8 +1043,9 @@ private struct SidebarRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Reload from disk")
+                .accessibilityLabel("Reload \(document.fileName) from disk")
                 Button {
-                    store.close(document.id)
+                    store.requestCloseDocument(document.id)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
@@ -807,6 +1055,7 @@ private struct SidebarRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("Close tab")
+                .accessibilityLabel("Close \(document.fileName)")
             }
             Menu {
                 LabelMenuItems(path: item.path)
@@ -822,6 +1071,7 @@ private struct SidebarRow: View {
             .help("Labels")
         }
         .padding(.vertical, 2)
+        .draggable(URL(fileURLWithPath: item.path))
     }
 }
 
@@ -833,42 +1083,65 @@ private struct SidebarContextMenu: View {
 
     var body: some View {
         if let unit = item.workUnit {
-            workUnitMenu(unit)
+            if unit.kind == .group {
+                groupMenu(unit)
+            } else {
+                workUnitMenu(unit)
+            }
         } else {
             tabMenu
         }
     }
 
+    /// The empty-group menu: the same add actions a worktree group offers,
+    /// plus rename, label and delete, without requiring a worktree.
+    @ViewBuilder
+    private func groupMenu(_ unit: WorkUnit) -> some View {
+        GroupAddMenuItems(unit: unit)
+        Divider()
+        Button("Rename Group…") { promptForRename(unit) }
+        Menu("Labels") { GroupLabelMenuItems(unit: unit) }
+        Divider()
+        Button("Delete Group…", role: .destructive) { confirmDelete(unit) }
+    }
+
     /// The work unit menu: the nested world's actions.
     @ViewBuilder
     private func workUnitMenu(_ unit: WorkUnit) -> some View {
+        Menu("Labels") { GroupLabelMenuItems(unit: unit) }
+        Divider()
         if canOpenInBrowser(unit.sourceURL) {
             Button(unit.kind == .pullRequest ? "Open Pull Request" : "Open Repository") {
                 NSWorkspace.shared.open(unit.sourceURL)
             }
         }
-        Button("New Terminal in Worktree") {
-            store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
-        }
-        Button("New Markdown in Worktree") {
-            openNewMarkdown(in: unit)
-        }
-        if canOpenInBrowser(unit.sourceURL) {
-            Button("New Browser in Worktree") {
-                // The unit's source page is where its work starts, so the new
-                // browser tab opens on it; navigation stays in the tab.
-                store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
+        if unit.hasWorktree {
+            Button("New Terminal in Worktree") {
+                store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
             }
+            Button("New Markdown in Worktree") {
+                openNewMarkdown(in: unit)
+            }
+            if canOpenInBrowser(unit.sourceURL) {
+                Button("New Browser in Worktree") {
+                    // The unit's source page is where its work starts, so the new
+                    // browser tab opens on it; navigation stays in the tab.
+                    store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
+                }
+            }
+            Divider()
+            Button("Reveal Worktree in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
+            }
+            Button("Browse Worktree") {
+                store.openFileBrowser(rootURL: unit.worktreeURL, workUnitID: unit.id)
+            }
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(unit.worktreePath, forType: .string)
+            }
+            Divider()
         }
-        Divider()
-        Button("Reveal Worktree in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
-        }
-        Button("Copy Path") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(unit.worktreePath, forType: .string)
-        }
-        Divider()
         if unit.isArchived {
             Button("Restore Review") {
                 workUnits.unarchive(unit.id)
@@ -881,7 +1154,7 @@ private struct SidebarContextMenu: View {
         }
     }
 
-    /// The document, terminal, browser and search-result menu.
+    /// The document, pane-tab and search-result menu.
     @ViewBuilder
     private var tabMenu: some View {
         Button("Open") { open() }
@@ -890,12 +1163,32 @@ private struct SidebarContextMenu: View {
             // Finder and label actions do not apply to it.
             Divider()
             Button("Close Browser") { store.closeBrowser(browser.id) }
+        } else if let browser = item.fileBrowser {
+            Divider()
+            Button("Reveal Root in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([browser.rootURL])
+            }
+            Button("Copy Root Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(browser.rootURL.path, forType: .string)
+            }
+            Button("Close File Browser") { store.closeFileBrowser(browser.id) }
         } else {
             if item.terminal == nil {
                 Menu("Labels") { LabelMenuItems(path: item.path) }
             }
             Divider()
             if let document = item.document {
+                Button("Save") {
+                    do {
+                        try store.save(document.id)
+                    } catch {
+                        store.recordSaveFailure(error, for: document)
+                    }
+                }
+                .disabled(!document.isDirty)
+                Button("Revert to Saved Version") { store.requestRevert(document.id) }
+                    .disabled(!document.isDirty)
                 Button("Reload from Disk") { store.refresh(document.id) }
             }
             Button("Reveal in Finder") {
@@ -907,7 +1200,7 @@ private struct SidebarContextMenu: View {
             }
             if let document = item.document {
                 Divider()
-                Button("Close Tab") { store.close(document.id) }
+                Button("Close Tab") { store.requestCloseDocument(document.id) }
             }
             if let terminal = item.terminal {
                 Divider()
@@ -928,9 +1221,39 @@ private struct SidebarContextMenu: View {
             store.selectTerminal(terminal.id)
         } else if let browser = item.browser {
             store.selectBrowser(browser.id)
+        } else if let browser = item.fileBrowser {
+            store.selectFileBrowser(browser.id)
         } else {
             store.open(url: URL(fileURLWithPath: item.path))
         }
+    }
+
+    private func promptForRename(_ unit: WorkUnit) {
+        let alert = NSAlert()
+        alert.messageText = "Rename Group"
+        alert.informativeText = "Enter a new name for this group."
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.stringValue = unit.title
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        workUnits.rename(unit.id, to: field.stringValue)
+    }
+
+    private func confirmDelete(_ unit: WorkUnit) {
+        let alert = NSAlert()
+        alert.messageText = "Delete “\(unit.title)”?"
+        alert.informativeText = "The group will be removed. Its files stay open at the top level."
+        alert.addButton(withTitle: "Delete Group")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        try? workUnits.delete(unit.id)
+        if store.selectedChatWorkUnitID == unit.id {
+            store.deselectChat()
+        }
+        store.unnestDocuments(inWorkUnit: unit.id)
     }
 
     /// Creates the unit's next "Untitled" Markdown file; a failure (e.g.
@@ -949,19 +1272,19 @@ private struct SidebarContextMenu: View {
     }
 }
 
-/// Asks for a name and snapshots the open tab list as a saved view. Uses a
-/// modal alert so it can be triggered from the sidebar and the Tabs menu alike.
+/// Asks for a name and snapshots every open tab as a saved view. Uses a modal
+/// alert so it can be triggered from the sidebar and the Tabs menu alike.
 @MainActor
 func promptForNewView() {
     let store = DocumentStore.shared
-    let count = store.documents.count
+    let count = store.currentViewArtifactCount
     guard count > 0 else { return }
 
     let alert = NSAlert()
     alert.messageText = "Save View"
     alert.informativeText = count == 1
-        ? "Enter a name; the open file will be stored as a view."
-        : "Enter a name; the \(count) open files will be stored as a view."
+        ? "Enter a name; the open tab will be stored as a view."
+        : "Enter a name; the \(count) open tabs will be stored as a view."
     alert.addButton(withTitle: "Save")
     alert.addButton(withTitle: "Cancel")
 
@@ -971,5 +1294,5 @@ func promptForNewView() {
     alert.window.initialFirstResponder = field
 
     guard alert.runModal() == .alertFirstButtonReturn else { return }
-    store.saveCurrentView(named: field.stringValue)
+    store.saveCurrentView(named: field.stringValue, into: .shared)
 }

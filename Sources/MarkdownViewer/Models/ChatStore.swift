@@ -1,10 +1,12 @@
 import Foundation
 import MarkdownViewerChat
 
-/// Holds one conversation per document and drives streaming replies.
+/// Holds one conversation per document or work unit and drives streaming
+/// replies.
 ///
-/// Conversations are kept in memory for the life of the app, keyed by the
-/// document's path, so switching tabs (or reopening a file) keeps its chat.
+/// Every conversation is written to disk automatically under its document path
+/// or group key, so both ordinary document chats and nested Discuss threads
+/// survive a relaunch.
 @MainActor
 final class ChatStore: ObservableObject {
 
@@ -60,13 +62,84 @@ final class ChatStore: ObservableObject {
     private let settings: ChatSettings
     private let keys: APIKeyStore
     private let stream: Streamer
+    private let fileAccess: WorktreeFileAccess
+    /// Where transcripts persist. Nil in tests that do not need disk storage;
+    /// the app uses the default Application Support file.
+    private let storageURL: URL?
 
     init(settings: ChatSettings? = nil,
          keys: APIKeyStore? = nil,
+         fileAccess: WorktreeFileAccess = .shared,
+         storageURL: URL? = ChatStore.defaultStorageURL,
          stream: @escaping Streamer = { LLMClient.stream($0) }) {
         self.settings = settings ?? .shared
         self.keys = keys ?? .shared
+        self.fileAccess = fileAccess
+        self.storageURL = storageURL
         self.stream = stream
+        loadPersistedConversations()
+    }
+
+    /// The app-wide transcript file, beside the other persisted state. The
+    /// original group-chat filename is kept so conversations saved by earlier
+    /// builds load without migration.
+    nonisolated static var defaultStorageURL: URL? {
+        let base = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent("MarkdownViewer", isDirectory: true)
+            .appendingPathComponent("group-chats.json")
+    }
+
+    // MARK: - Persistence
+
+    /// Restores document and work-unit conversations. Unreadable files are
+    /// ignored so a corrupt transcript cannot stop the app from launching.
+    private func loadPersistedConversations() {
+        guard let storageURL,
+              let data = try? Data(contentsOf: storageURL),
+              let saved = try? JSONDecoder().decode(SavedChats.self, from: data) else { return }
+        for (key, conversation) in saved.conversations {
+            let messages = conversation.messages.compactMap { message -> Message? in
+                guard let role = Role(rawValue: message.role) else { return nil }
+                return Message(id: message.id,
+                               role: role,
+                               text: message.text,
+                               createdAt: message.createdAt,
+                               model: message.model)
+            }
+            conversations[key] = Conversation(id: key, messages: messages)
+        }
+    }
+
+    /// Writes every non-empty conversation atomically. Streaming text and
+    /// errors are left out: only user and completed assistant messages are
+    /// durable. A failed write never interrupts the chat in progress.
+    private func persistConversations() {
+        guard let storageURL else { return }
+        var saved = SavedChats()
+        for (key, conversation) in conversations where !conversation.messages.isEmpty {
+            saved.conversations[key] = SavedChatConversation(
+                messages: conversation.messages.map {
+                    SavedChatMessage(id: $0.id,
+                                     role: $0.role.rawValue,
+                                     text: $0.text,
+                                     createdAt: $0.createdAt,
+                                     model: $0.model)
+                }
+            )
+        }
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        do {
+            try FileManager.default.createDirectory(
+                at: storageURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try data.write(to: storageURL, options: .atomic)
+        } catch {
+            // The in-memory conversation remains fully usable; persistence is
+            // best-effort, like the rest of the chat state.
+        }
     }
 
     // MARK: - Reading
@@ -86,13 +159,14 @@ final class ChatStore: ObservableObject {
         update(path) { $0.errorMessage = nil }
     }
 
-    /// Forgets the conversation, keeping the document open.
+    /// Forgets the conversation, keeping the document or group open.
     func clear(for path: String) {
         tasks[path]?.cancel()
         tasks[path] = nil
         streamIDs[path] = nil
         streamModels[path] = nil
-        conversations[path] = Conversation(id: path)
+        conversations[path] = nil
+        persistConversations()
     }
 
     // MARK: - Sending
@@ -105,7 +179,18 @@ final class ChatStore: ObservableObject {
               in path: String,
               documentName: String,
               documentText: String?) -> Bool {
-        var conversation = conversation(for: path)
+        send(prompt,
+             in: .document(path: path, name: documentName),
+             context: .document(name: documentName, text: documentText))
+    }
+
+    /// Sends a prompt in a document or work-unit conversation. A group scope
+    /// gets every open document in the group plus controlled access to the
+    /// worktree, while a document scope keeps the original single-file context.
+    @discardableResult
+    func send(_ prompt: String, in scope: ChatScope, context: ChatContext) -> Bool {
+        let conversationID = scope.id
+        var conversation = conversation(for: conversationID)
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !conversation.isStreaming else { return false }
 
@@ -114,19 +199,20 @@ final class ChatStore: ObservableObject {
         conversation.messages.append(Message(role: .user, text: prompt))
         conversation.errorMessage = nil
         conversation.streamingText = ""
-        conversations[path] = conversation
+        conversations[conversationID] = conversation
 
         let request = LLMClient.Request(
             model: settings.resolvedModel,
             baseURL: settings.resolvedBaseURL,
             apiKey: apiKey,
-            system: systemPrompt(documentName: documentName, documentText: documentText),
+            system: systemPrompt(scope: scope, context: context, prompt: prompt),
             turns: LLMClient.coalescing(conversation.messages.map {
                 LLMClient.Turn(role: $0.role.rawValue, content: $0.text)
             })
         )
 
-        startStreaming(request, in: path)
+        startStreaming(request, in: conversationID)
+        persistConversations()
         return true
     }
 
@@ -194,6 +280,7 @@ final class ChatStore: ObservableObject {
             guard !reply.isEmpty else { return }
             conversation.messages.append(Message(role: .assistant, text: reply, model: run.model))
         }
+        persistConversations()
     }
 
     /// Keeps the partial reply, then surfaces the failure.
@@ -207,6 +294,7 @@ final class ChatStore: ObservableObject {
             }
             conversation.errorMessage = Self.describe(error)
         }
+        persistConversations()
     }
 
     /// Releases `run`'s handle once it finishes, if it is still the current one.
@@ -246,27 +334,63 @@ final class ChatStore: ObservableObject {
         return error.localizedDescription
     }
 
-    /// The prompt preamble: how to answer, plus the document itself when the
-    /// user has asked for it to be included.
-    private func systemPrompt(documentName: String, documentText: String?) -> String {
-        var prompt = """
-        You are a helpful assistant discussing the Markdown document "\(documentName)" with the user. \
-        Answer in Markdown, be concise, and stay focused on the document unless asked otherwise.
-        """
-
-        guard settings.includeDocument,
-              let text = documentText?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else {
-            return prompt
+    /// The prompt preamble: how to answer, plus whatever context the scope
+    /// allows. Group chats get every open document in the work unit and an
+    /// on-demand view of worktree files named in the user's message.
+    private func systemPrompt(scope: ChatScope, context: ChatContext, prompt: String) -> String {
+        let subject: String
+        switch scope {
+        case .document(let path, let name):
+            subject = "Markdown document \"\(name)\" (\(path))"
+        case .workUnit(let id, let name):
+            subject = "work unit \"\(name)\" (\(id.uuidString))"
         }
 
+        var preamble = """
+        You are a helpful assistant discussing the \(subject) with the user. \
+        Answer in Markdown, be concise, and stay focused on the available context unless asked otherwise.
+        """
+
+        guard settings.includeDocument else { return preamble }
+
+        var sections: [String] = []
+        for document in context.documents {
+            let text = document.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            sections.append(Self.contextBlock(name: document.name, text: text))
+        }
+
+        if let rootPath = context.worktreeRootPath {
+            sections.append(worktreeContext(rootPath: rootPath, prompt: prompt))
+        }
+
+        guard !sections.isEmpty else { return preamble }
+        preamble += "\n\n" + sections.joined(separator: "\n\n")
+        return preamble
+    }
+
+    private func worktreeContext(rootPath: String, prompt: String) -> String {
+        let files = fileAccess.index(rootPath: rootPath)
+        var block = "The worktree is at \(rootPath). Its readable text files are:\n<worktree-files>\n"
+        block += files.isEmpty ? "(none)\n" : files.map { "- \($0)" }.joined(separator: "\n") + "\n"
+        block += "</worktree-files>\n"
+        block += "When the user names one of these files, its current contents are attached below."
+
+        let mentioned = fileAccess.files(mentionedIn: prompt, rootPath: rootPath)
+        guard !mentioned.isEmpty else { return block }
+
+        block += "\n\nFiles requested in this message:"
+        for file in mentioned {
+            block += "\n\n" + Self.contextBlock(name: file.path, text: file.text)
+        }
+        return block
+    }
+
+    private static func contextBlock(name: String, text: String) -> String {
         let limit = 20_000
         let body = text.count > limit
-            ? String(text.prefix(limit)) + "\n\n…[document truncated]"
+            ? String(text.prefix(limit)) + "\n\n…[content truncated]"
             : text
-
-        prompt += "\n\nThe document's current contents are below, between the markers.\n"
-        prompt += "<document name=\"\(documentName)\">\n\(body)\n</document>"
-        return prompt
+        return "<document name=\"\(name)\">\n\(body)\n</document>"
     }
 }

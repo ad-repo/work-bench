@@ -95,6 +95,42 @@ struct LabelMenuItems: View {
     }
 }
 
+/// The toggles and creation action shown inside a group's "Labels" menu.
+struct GroupLabelMenuItems: View {
+    @EnvironmentObject private var labels: LabelStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
+    let unit: WorkUnit
+
+    var body: some View {
+        ForEach(labels.allLabels) { label in
+            Toggle(label.name, isOn: Binding(
+                get: { unit.labelIDs.contains(label.id) },
+                set: { _ in workUnits.toggleLabel(label.id, for: unit.id) }
+            ))
+        }
+        if !labels.allLabels.isEmpty { Divider() }
+        Button("New Label…") { promptForNewLabel() }
+    }
+
+    /// Creates a label through the injected stores so the group's own store —
+    /// not a global singleton — receives both the label and the attachment.
+    @MainActor
+    private func promptForNewLabel() {
+        let alert = NSAlert()
+        alert.messageText = "New Label"
+        alert.informativeText = "Enter a name; the group will be tagged with it."
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.placeholderString = "Label name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let label = labels.createLabel(named: field.stringValue) else { return }
+        workUnits.toggleLabel(label.id, for: unit.id)
+    }
+}
+
 /// Asks for a label name and creates it, optionally tagging a file with it.
 /// Uses a modal alert so it can be triggered directly from a context menu.
 @MainActor

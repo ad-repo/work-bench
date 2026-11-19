@@ -1,10 +1,11 @@
 import Foundation
 
-/// The kind of work a new unit represents: a GitHub pull request review or a
-/// plain repository clone.
+/// The kind of group a new unit represents: a GitHub pull request review, a
+/// plain repository clone, or an empty group that only holds open files.
 enum WorkKind: String, Codable, Equatable {
     case pullRequest
     case clone
+    case group
 }
 
 /// A git repository the user wants to clone, parsed from an HTTP(S), SSH (scp

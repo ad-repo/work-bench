@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The two ways the New menu can start work. Both end with a terminal in a
-/// worktree; the pull request flow also opens its page for reading.
+/// The two ways the New menu can start work. Both end with a terminal and a
+/// file browser in a worktree; the pull request flow also opens its page for
+/// reading.
 enum NewWorkMode: String, CaseIterable, Identifiable {
     case clone
     case pullRequest
@@ -46,8 +47,8 @@ enum NewWorkMode: String, CaseIterable, Identifiable {
 }
 
 /// The New menu's sheet: a repository clone or a pull request review go in,
-/// and on confirmation a work unit comes out — a worktree clone, a terminal
-/// in it, and (for a PR) the page in the browser.
+/// and on confirmation a work unit comes out — a worktree clone, a file
+/// browser and terminal in it, and (for a PR) the page in the browser.
 struct NewWorkView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var store: DocumentStore
@@ -152,12 +153,13 @@ struct NewWorkView: View {
             }
             let unit = try await workUnits.createUnit(for: origin,
                                                       issueReference: issueReference)
-            // A PR opens in the browser for reading. Both flows get a
-            // terminal in the worktree — the nested world just created.
+            // A PR opens in the browser for reading. Both flows get the
+            // worktree's nested panes; the store opens the file browser first
+            // and leaves the terminal focused.
             if case .pullRequest = origin {
-                NSWorkspace.shared.open(unit.sourceURL)
+                NSWorkspace.shared.open(origin.sourceURL)
             }
-            store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+            store.openWorkUnitPanes(for: unit)
             dismiss()
         } catch {
             showError(error.localizedDescription)

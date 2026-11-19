@@ -120,6 +120,50 @@ final class WorkUnitStore: ObservableObject {
         return try await createUnit(for: origin, issueReference: issueReference)
     }
 
+    /// Creates an empty group that organizes open files without a repository
+    /// or worktree, selects it and persists it with the other groups.
+    @discardableResult
+    func createGroup(title: String, labelIDs: [UUID] = []) -> WorkUnit {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
+                            labelIDs: labelIDs,
+                            createdAt: now())
+        units.append(unit)
+        selectedWorkUnitID = unit.id
+        persist()
+        return unit
+    }
+
+    /// Renames a group, ignoring blank input so a row never loses its title.
+    func rename(_ id: WorkUnit.ID, to title: String) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, units[index].title != trimmed else { return }
+        units[index].title = trimmed
+        persist()
+    }
+
+    /// Replaces the labels attached to a group. Label IDs belong to
+    /// `LabelStore`; this store only records which ones the group carries.
+    func setLabels(_ labelIDs: [UUID], for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        let unique = Array(Set(labelIDs))
+        guard units[index].labelIDs != unique else { return }
+        units[index].labelIDs = unique
+        persist()
+    }
+
+    /// Adds or removes one label on a group.
+    func toggleLabel(_ labelID: UUID, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        if let labelIndex = units[index].labelIDs.firstIndex(of: labelID) {
+            units[index].labelIDs.remove(at: labelIndex)
+        } else {
+            units[index].labelIDs.append(labelID)
+        }
+        persist()
+    }
+
     /// Clones `origin`'s repository into a managed folder, checks out a
     /// worktree (the PR head for reviews, `HEAD` for clones), then records and
     /// selects the unit. Git runs off the main actor so the UI stays
@@ -282,13 +326,17 @@ final class WorkUnitStore: ObservableObject {
     func delete(_ id: WorkUnit.ID) throws {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let unit = units[index]
-        // Only ever remove directories the store manages, whatever the
-        // record happens to contain. A directory that is already gone
-        // still lets the record be deleted.
-        let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
-        if isManagedUnitDirectory(unitDirectory),
-           fileManager.fileExists(atPath: unitDirectory.path) {
-            try fileManager.removeItem(at: unitDirectory)
+        // Empty groups own no directory, so deleting one only removes the
+        // record; its files stay open and become top-level in the caller.
+        if unit.hasWorktree {
+            // Only ever remove directories the store manages, whatever the
+            // record happens to contain. A directory that is already gone
+            // still lets the record be deleted.
+            let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
+            if isManagedUnitDirectory(unitDirectory),
+               fileManager.fileExists(atPath: unitDirectory.path) {
+                try fileManager.removeItem(at: unitDirectory)
+            }
         }
         units.remove(at: index)
         if selectedWorkUnitID == id { selectedWorkUnitID = nil }

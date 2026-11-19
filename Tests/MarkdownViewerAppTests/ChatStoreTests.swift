@@ -1,3 +1,4 @@
+import Foundation
 import MarkdownViewerChat
 import Testing
 @testable import MarkdownViewer
@@ -141,6 +142,31 @@ struct ChatStoreTests {
 
         #expect(fixture.chat.conversation(for: path).messages.isEmpty)
         #expect(fixture.chat.conversation(for: path).streamingText == nil)
+    }
+
+    @Test("a document transcript survives relaunch and a clear removes it")
+    func documentTranscriptPersists() async throws {
+        let storageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("document-chat-transcript-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storageURL) }
+        let fixture = ChatFixture(chatStorageURL: storageURL)
+        fixture.recorder.handler = { _ in StreamRecorder.immediate(["remembered reply"]) }
+
+        fixture.chat.send("remember this", in: path, documentName: "note.md", documentText: nil)
+        #expect(await waitUntil { !fixture.chat.conversation(for: self.path).isStreaming })
+
+        func relaunched() -> ChatStore {
+            ChatStore(settings: fixture.settings,
+                      keys: fixture.keys,
+                      storageURL: storageURL,
+                      stream: { _ in StreamRecorder.immediate([]) })
+        }
+
+        let restored = relaunched().conversation(for: path)
+        #expect(restored.messages.map(\.text) == ["remember this", "remembered reply"])
+
+        fixture.chat.clear(for: path)
+        #expect(relaunched().conversation(for: path).messages.isEmpty)
     }
 
     @Test("clearing mid-stream then resending yields only the new reply")

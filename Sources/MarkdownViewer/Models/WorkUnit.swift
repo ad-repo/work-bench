@@ -69,33 +69,42 @@ struct PullRequest: Equatable {
     }
 }
 
-/// One new-work unit: the nested world the New menu creates — its git
-/// worktree on disk, the terminals opened in it, and the metadata collected.
+/// One nested group: either a git-backed review with a worktree, or an empty
+/// grouping that only organizes open files. Both kinds own their sidebar
+/// children and can carry labels.
 struct WorkUnit: Identifiable, Codable, Equatable {
+    /// A stable placeholder for groups with no repository; UI and search use
+    /// `kind` instead of showing this value.
+    static let emptySourceURL = URL(string: "empty-group:")!
+
     let id: UUID
-    /// The pull request or repository the unit was created from. Older records
-    /// store this under the `prURL` key, which `CodingKeys` keeps readable.
+    /// The pull request or repository the unit was created from. Empty groups
+    /// store `Self.emptySourceURL`; older records use the `prURL` key.
     let sourceURL: URL
-    /// Whether this unit came from a pull request or a plain clone.
+    /// Whether this is a pull request, a clone or an empty group.
     let kind: WorkKind
     /// The optional Jira key or GitHub issue the reviewer linked, verbatim.
     var issueReference: String?
     /// The label shown in the sidebar, e.g. "owner/repo #123".
     var title: String
-    /// Where the unit's git worktree lives, under the managed reviews folder.
+    /// Where the unit's git worktree lives. Empty groups store an empty path.
     let worktreePath: String
-    /// When the review was created.
+    /// Label IDs attached to this group, independent of the labels on its
+    /// files. Missing in records saved before group labels existed.
+    var labelIDs: [UUID]
+    /// When the group was created.
     let createdAt: Date
     /// When the review was archived, if it was — archiving keeps the
     /// worktree so the review can be reopened later.
     var archivedAt: Date?
 
     init(id: UUID = UUID(),
-         sourceURL: URL,
+         sourceURL: URL = emptySourceURL,
          kind: WorkKind = .pullRequest,
          issueReference: String? = nil,
          title: String,
-         worktreePath: String,
+         worktreePath: String = "",
+         labelIDs: [UUID] = [],
          createdAt: Date = Date(),
          archivedAt: Date? = nil) {
         self.id = id
@@ -104,20 +113,36 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.issueReference = issueReference
         self.title = title
         self.worktreePath = worktreePath
+        self.labelIDs = labelIDs
         self.createdAt = createdAt
         self.archivedAt = archivedAt
     }
 
-    /// Reads records saved before clone units existed. Those records are all
+    /// Creates an empty grouping with no repository, worktree or panes.
+    init(id: UUID = UUID(),
+         title: String,
+         labelIDs: [UUID] = [],
+         createdAt: Date = Date()) {
+        self.init(id: id,
+                  sourceURL: Self.emptySourceURL,
+                  kind: .group,
+                  title: title,
+                  worktreePath: "",
+                  labelIDs: labelIDs,
+                  createdAt: createdAt)
+    }
+
+    /// Reads records saved before clone and empty groups existed: they are all
     /// pull requests, so a missing kind means `.pullRequest`.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
-        sourceURL = try container.decode(URL.self, forKey: .sourceURL)
+        sourceURL = try container.decodeIfPresent(URL.self, forKey: .sourceURL) ?? Self.emptySourceURL
         kind = try container.decodeIfPresent(WorkKind.self, forKey: .kind) ?? .pullRequest
         issueReference = try container.decodeIfPresent(String.self, forKey: .issueReference)
         title = try container.decode(String.self, forKey: .title)
-        worktreePath = try container.decode(String.self, forKey: .worktreePath)
+        worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
+        labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
@@ -129,13 +154,18 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case issueReference
         case title
         case worktreePath
+        case labelIDs
         case createdAt
         case archivedAt
     }
 
-    /// The worktree directory as a URL.
+    /// The worktree directory as a URL. Callers check `hasWorktree` before
+    /// using it; empty groups have no directory on disk.
     var worktreeURL: URL { URL(fileURLWithPath: worktreePath) }
 
-    /// Whether the review has been archived away.
+    /// Whether this group has a worktree that can host panes and file access.
+    var hasWorktree: Bool { kind != .group && !worktreePath.isEmpty }
+
+    /// Whether the group has been archived away.
     var isArchived: Bool { archivedAt != nil }
 }

@@ -9,30 +9,70 @@ import UniformTypeIdentifiers
 @MainActor
 final class DocumentStore: ObservableObject {
 
-    static let shared = DocumentStore()
+    static let shared = DocumentStore(sessionDefaults: .standard)
 
-    @Published private(set) var documents: [OpenDocument] = []
+    @Published private(set) var documents: [OpenDocument] = [] {
+        didSet { persistSessionIfConfigured() }
+    }
     /// The document selected for reading and the chat panel; selecting a
     /// document clears the terminal selection, returning the detail column
     /// to Markdown. Settable only inside the store so the rule cannot be
     /// bypassed from outside.
-    @Published private(set) var selectedID: OpenDocument.ID?
+    @Published private(set) var selectedID: OpenDocument.ID? {
+        didSet { persistSessionIfConfigured() }
+    }
     /// The terminal tab shown in the embedded terminal, if any; a visible
     /// terminal takes the detail column over the selected document (which
     /// survives for the chat panel). Settable only inside the store so the
     /// precedence rule cannot be bypassed from outside.
-    @Published private(set) var selectedTerminalID: TerminalTab.ID?
+    @Published private(set) var selectedTerminalID: TerminalTab.ID? {
+        didSet { persistSessionIfConfigured() }
+    }
     /// Terminal tabs, in open order.
-    @Published private(set) var terminals: [TerminalTab] = []
+    @Published private(set) var terminals: [TerminalTab] = [] {
+        didSet { persistSessionIfConfigured() }
+    }
     /// Browser tabs, in open order.
-    @Published private(set) var browsers: [BrowserTab] = []
+    @Published private(set) var browsers: [BrowserTab] = [] {
+        didSet { persistSessionIfConfigured() }
+    }
     /// The browser tab shown in the embedded browser pane, if any; a
     /// visible browser takes the detail column just like a visible
     /// terminal does. Settable only inside the store so the precedence
     /// rule cannot be bypassed from outside.
-    @Published private(set) var selectedBrowserID: BrowserTab.ID?
+    @Published private(set) var selectedBrowserID: BrowserTab.ID? {
+        didSet { persistSessionIfConfigured() }
+    }
+    /// File-browser tabs, in open order. Each browses one directory tree and
+    /// optionally nests under a work unit.
+    @Published private(set) var fileBrowsers: [FileBrowserTab] = [] {
+        didSet { persistSessionIfConfigured() }
+    }
+    /// The file-browser tab shown in the detail column, if any; a visible
+    /// file browser takes the column just like a terminal or web browser.
+    /// Settable only inside the store so the precedence rule cannot be
+    /// bypassed from outside.
+    @Published private(set) var selectedFileBrowserID: FileBrowserTab.ID? {
+        didSet { persistSessionIfConfigured() }
+    }
+    /// The work unit whose nested Discuss conversation is showing. It is a
+    /// selection, not a tab: the group overview stays in the detail column
+    /// while the right-hand panel switches to the group's shared context.
+    @Published private(set) var selectedChatWorkUnitID: WorkUnit.ID? {
+        didSet { persistSessionIfConfigured() }
+    }
     /// The terminal tab whose close is awaiting confirmation, if any.
     @Published private(set) var pendingCloseTerminalID: TerminalTab.ID?
+    /// The document whose close, revert or reload is awaiting confirmation
+    /// because it has unsaved edits.
+    @Published private(set) var pendingCloseDocumentID: OpenDocument.ID?
+    @Published private(set) var pendingRevertDocumentID: OpenDocument.ID?
+    @Published private(set) var pendingReloadDocumentID: OpenDocument.ID?
+    /// A saved view waiting for the user to confirm that unsaved documents
+    /// may be discarded before it is loaded.
+    @Published private(set) var pendingSavedView: SavedView?
+    /// The most recent save error, shown as an alert by the root view.
+    @Published private(set) var saveFailure: DocumentSaveFailure?
 
     /// The terminal session seams — liveness probe, teardown, and creation —
     /// injected through the initializer (defaulting to the shared session
@@ -59,10 +99,16 @@ final class DocumentStore: ObservableObject {
     /// One session per browser tab, for the life of the tab, so pages
     /// survive tab switches.
     private var browserSessions: [BrowserTab.ID: BrowserSession] = [:]
+    /// One session per file-browser tab, for the life of the tab, so its
+    /// folder, history and selection survive tab switches.
+    private var fileBrowserSessions: [FileBrowserTab.ID: FileBrowserSession] = [:]
 
     /// The registry that records the files this store opens; injected so
     /// tests can open documents against a scratch registry.
     private let labels: LabelStore
+    /// Where relaunch state is written as the user works. Nil for isolated
+    /// test stores, so they never touch the app's real preferences.
+    private let sessionDefaults: UserDefaults?
 
     private var watchers: [OpenDocument.ID: FileWatcher] = [:]
     private let renderer = HTMLRenderer()
@@ -77,6 +123,7 @@ final class DocumentStore: ObservableObject {
          terminalSessionProvider: @escaping SessionProvider = { TerminalSessionManager.shared.session($0, onTitleChange: $1) },
          openExternalURL: @escaping ExternalLinkOpener = { NSWorkspace.shared.open($0) },
          browserSessionFactory: BrowserSessionFactory? = nil,
+         sessionDefaults: UserDefaults? = nil,
          labels: LabelStore = .shared) {
         self.hasLiveTerminalProcess = hasLiveTerminalProcess
         self.removeTerminalSession = removeTerminalSession
@@ -91,6 +138,7 @@ final class DocumentStore: ObservableObject {
                            onTitleChange: onTitleChange, openExternalURL: openExternalURL)
         }
         self.labels = labels
+        self.sessionDefaults = sessionDefaults
         // Re-render every document when the reading width or text size changes.
         options.$contentWidth
             .combineLatest(options.$fontSize)
@@ -104,6 +152,45 @@ final class DocumentStore: ObservableObject {
             .dropFirst()
             .sink { [weak self] _ in self?.rerenderAll() }
             .store(in: &cancellables)
+    }
+
+    /// Writes the relaunch snapshot immediately for stores wired to real
+    /// preferences. The singleton is wired; isolated test stores are not.
+    private func persistSessionIfConfigured() {
+        guard let sessionDefaults else { return }
+        saveSession(defaults: sessionDefaults)
+    }
+
+    /// Browser pages are session state rather than tab state, so navigation
+    /// has its own observation. The save runs after the published change has
+    /// landed; a `kill` a fraction of a second later still sees the new URL.
+    private func observeBrowserNavigation(_ session: BrowserSession) {
+        session.$url
+            .dropFirst()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.persistSessionIfConfigured() }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeFileBrowserNavigation(_ session: FileBrowserSession) {
+        session.$currentDirectory
+            .dropFirst()
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.persistSessionIfConfigured() }
+            }
+            .store(in: &cancellables)
+    }
+
+    @discardableResult
+    private func makeFileBrowserSession(rootURL: URL,
+                                        initialDirectory: URL? = nil) -> FileBrowserSession {
+        let session = FileBrowserSession(rootURL: rootURL,
+                                         initialDirectory: initialDirectory)
+        observeFileBrowserNavigation(session)
+        return session
     }
 
     var selectedDocument: OpenDocument? {
@@ -120,6 +207,33 @@ final class DocumentStore: ObservableObject {
         guard let selectedBrowserID else { return nil }
         return browsers.first { $0.id == selectedBrowserID }
     }
+
+    var selectedFileBrowser: FileBrowserTab? {
+        guard let selectedFileBrowserID else { return nil }
+        return fileBrowsers.first { $0.id == selectedFileBrowserID }
+    }
+
+    var pendingCloseDocument: OpenDocument? {
+        guard let pendingCloseDocumentID else { return nil }
+        return documents.first { $0.id == pendingCloseDocumentID }
+    }
+
+    var pendingRevertDocument: OpenDocument? {
+        guard let pendingRevertDocumentID else { return nil }
+        return documents.first { $0.id == pendingRevertDocumentID }
+    }
+
+    var pendingReloadDocument: OpenDocument? {
+        guard let pendingReloadDocumentID else { return nil }
+        return documents.first { $0.id == pendingReloadDocumentID }
+    }
+
+    /// Whether any open document has unsaved edits.
+    var hasDirtyDocuments: Bool { documents.contains { $0.isDirty } }
+
+    /// Whether the visible document can be saved or reverted right now.
+    var canSaveSelected: Bool { selectedDocument?.isDirty == true }
+    var canRevertSelected: Bool { selectedDocument?.isDirty == true }
 
     /// The document-selection stream, for the cross-store wiring in
     /// `SelectionCoordinator` — selection stays settable only inside the
@@ -138,6 +252,11 @@ final class DocumentStore: ObservableObject {
         $selectedBrowserID.eraseToAnyPublisher()
     }
 
+    /// The file-browser-selection stream, likewise.
+    var fileBrowserSelectionUpdates: AnyPublisher<FileBrowserTab.ID?, Never> {
+        $selectedFileBrowserID.eraseToAnyPublisher()
+    }
+
     /// Selects a document for reading and the chat panel, returning the
     /// detail column to Markdown — the single place the "selecting a
     /// document leaves the terminal and browser panes" rule lives. Unknown
@@ -147,7 +266,18 @@ final class DocumentStore: ObservableObject {
         selectedID = id
         selectedTerminalID = nil
         selectedBrowserID = nil
+        selectedFileBrowserID = nil
+        selectedChatWorkUnitID = nil
     }
+
+    /// Selects a work unit's nested Discuss conversation. Panes are dismissed
+    /// so the group overview and its chat panel are what the user sees.
+    func selectChat(in workUnitID: WorkUnit.ID) {
+        selectedChatWorkUnitID = workUnitID
+        dismissPanes()
+    }
+
+    func deselectChat() { selectedChatWorkUnitID = nil }
 
     // MARK: - Terminal tabs
 
@@ -168,40 +298,64 @@ final class DocumentStore: ObservableObject {
     }
 
     /// Selects a terminal tab to show in the terminal pane, taking the
-    /// column from a visible browser; selecting a document takes it back.
+    /// column from a visible browser or file browser; selecting a document
+    /// takes it back.
     func selectTerminal(_ id: TerminalTab.ID) {
         guard terminals.contains(where: { $0.id == id }) else { return }
         selectedTerminalID = id
         selectedBrowserID = nil
+        selectedFileBrowserID = nil
+        selectedChatWorkUnitID = nil
     }
 
-    /// Returns the detail column from the terminal or browser pane without
-    /// touching the surviving document selection — the counterpart to
+    /// Returns the detail column from every pane without touching the
+    /// surviving document selection — the counterpart to
     /// `selectDocument(_:)`'s pane rule, used when a review work unit's
     /// overview takes the column.
     func dismissPanes() {
         selectedTerminalID = nil
         selectedBrowserID = nil
+        selectedFileBrowserID = nil
     }
 
     /// Opens a terminal tab running the user's login shell in `directory`,
-    /// nested under the review work unit when one is given.
+    /// nested under the review work unit when one is given. Work-unit shells
+    /// keep the fixed “Worktree Console” title unless the caller says they are
+    /// not in a worktree, as with a terminal added to an empty group.
     @discardableResult
-    func openTerminal(in directory: URL, workUnitID: WorkUnit.ID? = nil) -> TerminalTab {
-        let terminal = TerminalTab(workingDirectory: directory, workUnitID: workUnitID)
+    func openTerminal(in directory: URL,
+                      workUnitID: WorkUnit.ID? = nil,
+                      usesFixedTitle: Bool? = nil) -> TerminalTab {
+        let isWorktreeConsole = usesFixedTitle ?? (workUnitID != nil)
+        let terminal = TerminalTab(
+            workingDirectory: directory,
+            workUnitID: workUnitID,
+            title: isWorktreeConsole ? TerminalTab.worktreeConsoleTitle : nil,
+            usesFixedTitle: isWorktreeConsole)
         terminals.append(terminal)
         selectedBrowserID = nil
+        selectedFileBrowserID = nil
         selectedTerminalID = terminal.id
+        selectedChatWorkUnitID = nil
         return terminal
     }
 
-    /// Opens a terminal tab in the selected document's folder (or the home
-    /// folder when nothing is open).
+    /// Opens a standalone terminal in the user's home folder. A document's
+    /// folder never leaks into a console: a worktree path belongs only to the
+    /// nest that explicitly opened it.
     @discardableResult
     func openTerminalTab() -> TerminalTab {
-        let directory = selectedDocument?.url.deletingLastPathComponent()
-            ?? FileManager.default.homeDirectoryForCurrentUser
-        return openTerminal(in: directory)
+        openTerminal(in: FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    /// Opens a terminal tab nested under a group in the user's home folder.
+    /// Empty groups have no worktree, but can still organize a terminal
+    /// explicitly added from their context menu.
+    @discardableResult
+    func openTerminal(inGroup unit: WorkUnit) -> TerminalTab {
+        openTerminal(in: FileManager.default.homeDirectoryForCurrentUser,
+                     workUnitID: unit.id,
+                     usesFixedTitle: false)
     }
 
     /// Opens a terminal tab in the active review work unit's worktree — the
@@ -217,16 +371,21 @@ final class DocumentStore: ObservableObject {
         return openTerminalTab()
     }
 
-    /// The unit a new terminal belongs to: the selected one, the unit the
-    /// visible terminal is nested in, or — like a terminal, a browser tab
-    /// showing means its unit is the nested world on screen — the unit the
-    /// visible browser tab is nested in.
+    /// The worktree-backed unit a new terminal belongs to: the selected one,
+    /// or the unit the visible terminal, browser or file browser is nested in.
+    /// Empty groups organize files only, so they never own a terminal.
     private func activeWorkUnit(_ workUnits: WorkUnitStore) -> WorkUnit? {
-        if let unit = workUnits.activeUnit(forSelectedTerminal: selectedTerminal) {
+        func worktreeUnit(_ unit: WorkUnit?) -> WorkUnit? {
+            unit?.hasWorktree == true ? unit : nil
+        }
+        if let unit = worktreeUnit(workUnits.activeUnit(forSelectedTerminal: selectedTerminal)) {
             return unit
         }
-        guard let id = selectedBrowser?.workUnitID else { return nil }
-        return workUnits.unit(id)
+        if let id = selectedBrowser?.workUnitID {
+            return worktreeUnit(workUnits.unit(id))
+        }
+        guard let id = selectedFileBrowser?.workUnitID else { return nil }
+        return worktreeUnit(workUnits.unit(id))
     }
 
     /// Tooltip text describing where `openTerminalInActiveWorkUnit(workUnits:)`
@@ -235,10 +394,23 @@ final class DocumentStore: ObservableObject {
         if let unit = activeWorkUnit(workUnits) {
             return "Open a terminal tab in the \(unit.title) worktree"
         }
-        if selectedDocument != nil {
-            return "Open a terminal tab in the selected file's folder"
-        }
         return "Open a terminal tab in your home folder"
+    }
+
+    /// Selects an open pane after the visible one closes: terminal first,
+    /// then web browser, then file browser. Never displaces a pane that is
+    /// already selected, so each close path can pick its own neighbor first
+    /// and then share this tail of the fallback chain.
+    private func selectPaneFallback() {
+        guard selectedTerminalID == nil, selectedBrowserID == nil,
+              selectedFileBrowserID == nil else { return }
+        if let terminal = terminals.first {
+            selectedTerminalID = terminal.id
+        } else if let browser = browsers.first {
+            selectedBrowserID = browser.id
+        } else {
+            selectedFileBrowserID = fileBrowsers.first?.id
+        }
     }
 
     /// Closes a terminal tab and stops its process.
@@ -254,12 +426,10 @@ final class DocumentStore: ObservableObject {
         if selectedDocument == nil, !terminals.isEmpty {
             selectedTerminalID = terminals[min(index, terminals.count - 1)].id
         }
-        // With no neighboring terminal either, fall back to an open
-        // browser tab — the same fallback chain `close(_:)` applies, so
-        // the detail column never goes blank while a pane tab is open.
-        if selectedDocument == nil && selectedTerminalID == nil && selectedBrowserID == nil {
-            selectedBrowserID = browsers.first?.id
-        }
+        // With no neighboring terminal either, fall back to another pane —
+        // the same tail `close(_:)` applies, so the detail column never goes
+        // blank while a pane tab is open.
+        if selectedDocument == nil { selectPaneFallback() }
     }
 
     /// Asks to close a terminal tab: closing kills the shell and its child
@@ -294,6 +464,7 @@ final class DocumentStore: ObservableObject {
     /// Updates a terminal tab's title as the running program reports it.
     func updateTerminalTitle(_ id: TerminalTab.ID, title: String) {
         guard let index = terminals.firstIndex(where: { $0.id == id }),
+              !terminals[index].usesFixedTitle,
               !title.isEmpty, terminals[index].title != title else { return }
         terminals[index].title = title
     }
@@ -301,12 +472,14 @@ final class DocumentStore: ObservableObject {
     // MARK: - Browser tabs
 
     /// Selects a browser tab to show in the browser pane, taking the column
-    /// from a visible terminal; selecting a document or terminal takes it
-    /// back.
+    /// from a visible terminal or file browser; selecting a document or
+    /// terminal takes it back.
     func selectBrowser(_ id: BrowserTab.ID) {
         guard browsers.contains(where: { $0.id == id }) else { return }
         selectedTerminalID = nil
+        selectedFileBrowserID = nil
         selectedBrowserID = id
+        selectedChatWorkUnitID = nil
     }
 
     /// Opens a browser tab showing `url`, nested under the review work unit
@@ -316,7 +489,9 @@ final class DocumentStore: ObservableObject {
         let browser = BrowserTab(url: url, workUnitID: workUnitID)
         browsers.append(browser)
         selectedTerminalID = nil
+        selectedFileBrowserID = nil
         selectedBrowserID = browser.id
+        selectedChatWorkUnitID = nil
         return browser
     }
 
@@ -349,12 +524,10 @@ final class DocumentStore: ObservableObject {
         if selectedDocument == nil, !browsers.isEmpty {
             selectedBrowserID = browsers[min(index, browsers.count - 1)].id
         }
-        // With no neighboring browser either, fall back to an open
-        // terminal tab — the same fallback chain `close(_:)` applies, so
-        // the detail column never goes blank while a pane tab is open.
-        if selectedDocument == nil && selectedBrowserID == nil && selectedTerminalID == nil {
-            selectedTerminalID = terminals.first?.id
-        }
+        // With no neighboring browser either, fall back to another pane —
+        // the same tail `close(_:)` applies, so the detail column never goes
+        // blank while a pane tab is open.
+        if selectedDocument == nil { selectPaneFallback() }
     }
 
     /// The browser tabs nested under a review work unit, in open order.
@@ -371,6 +544,7 @@ final class DocumentStore: ObservableObject {
         let session = browserSessionFactory(browser) { [weak self] title in
             self?.updateBrowserTitle(id, title: title)
         }
+        observeBrowserNavigation(session)
         browserSessions[id] = session
         return session
     }
@@ -382,17 +556,103 @@ final class DocumentStore: ObservableObject {
         browsers[index].title = title
     }
 
+    // MARK: - File-browser tabs
+
+    /// Selects a file-browser tab to show in the file pane, taking the
+    /// column from a visible terminal or web browser.
+    func selectFileBrowser(_ id: FileBrowserTab.ID) {
+        guard fileBrowsers.contains(where: { $0.id == id }) else { return }
+        selectedTerminalID = nil
+        selectedBrowserID = nil
+        selectedFileBrowserID = id
+        selectedChatWorkUnitID = nil
+    }
+
+    /// Opens a file browser rooted at `rootURL`, nested under the work unit
+    /// when one is given. Files opened from it inherit that unit.
+    @discardableResult
+    func openFileBrowser(rootURL: URL, workUnitID: WorkUnit.ID? = nil) -> FileBrowserTab {
+        let browser = FileBrowserTab(rootURL: rootURL, workUnitID: workUnitID)
+        fileBrowsers.append(browser)
+        fileBrowserSessions[browser.id] = makeFileBrowserSession(rootURL: browser.rootURL)
+        selectedTerminalID = nil
+        selectedBrowserID = nil
+        selectedFileBrowserID = browser.id
+        selectedChatWorkUnitID = nil
+        return browser
+    }
+
+    /// Opens both panes a new work unit needs: a file browser for the
+    /// worktree and a terminal in it. The terminal is opened last so it is
+    /// the tab the user sees, while the browser stays one click away.
+    @discardableResult
+    func openWorkUnitPanes(for unit: WorkUnit) -> (terminal: TerminalTab, fileBrowser: FileBrowserTab) {
+        precondition(unit.hasWorktree, "Only worktree-backed units own panes")
+        let fileBrowser = openFileBrowser(rootURL: unit.worktreeURL, workUnitID: unit.id)
+        let terminal = openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+        return (terminal, fileBrowser)
+    }
+
+    /// Closes a file-browser tab and releases its session.
+    func closeFileBrowser(_ id: FileBrowserTab.ID) {
+        guard let index = fileBrowsers.firstIndex(where: { $0.id == id }) else { return }
+        fileBrowsers.remove(at: index)
+        fileBrowserSessions.removeValue(forKey: id)
+        guard selectedFileBrowserID == id else { return }
+        selectedFileBrowserID = nil
+        if selectedDocument == nil, !fileBrowsers.isEmpty {
+            selectedFileBrowserID = fileBrowsers[min(index, fileBrowsers.count - 1)].id
+        }
+        if selectedDocument == nil { selectPaneFallback() }
+    }
+
+    /// The file-browser tabs nested under a work unit, in open order.
+    func fileBrowsers(inWorkUnit id: WorkUnit.ID) -> [FileBrowserTab] {
+        fileBrowsers.filter { $0.workUnitID == id }
+    }
+
+    /// The navigation/session state for a file-browser tab, created on first
+    /// request and kept for the life of the tab.
+    func fileBrowserSession(_ id: FileBrowserTab.ID) -> FileBrowserSession? {
+        guard let browser = fileBrowsers.first(where: { $0.id == id }) else { return nil }
+        if let existing = fileBrowserSessions[id] { return existing }
+        let session = makeFileBrowserSession(rootURL: browser.rootURL)
+        fileBrowserSessions[id] = session
+        return session
+    }
+
+    /// Opens one file from a browser as a document nested under the same
+    /// work unit. Files outside the browser's root are ignored.
+    func openFile(_ url: URL, inFileBrowser id: FileBrowserTab.ID) {
+        guard let browser = fileBrowsers.first(where: { $0.id == id }),
+              FileBrowserSession.isWithin(url, root: browser.rootURL) else { return }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else { return }
+        open(urls: [url], workUnitID: browser.workUnitID)
+    }
+
+    /// Opens every selected file in a browser in one action, all nested under
+    /// the browser's work unit.
+    func openSelectedFiles(inFileBrowser id: FileBrowserTab.ID) {
+        guard let browser = fileBrowsers.first(where: { $0.id == id }),
+              let session = fileBrowserSession(id) else { return }
+        open(urls: session.selectedFiles.map(\.url), workUnitID: browser.workUnitID)
+    }
+
     // MARK: - Opening
 
-    func presentOpenPanel() {
+    /// Shows the file-open panel and opens the chosen files, nesting them
+    /// under `workUnitID` when the caller is adding to a group.
+    func presentOpenPanel(workUnitID: WorkUnit.ID? = nil) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowedContentTypes = Self.markdownContentTypes + [.plainText]
-        panel.prompt = "Open"
+        panel.prompt = workUnitID == nil ? "Open" : "Add to Group"
         if panel.runModal() == .OK {
-            open(urls: panel.urls)
+            open(urls: panel.urls, workUnitID: workUnitID)
         }
     }
 
@@ -407,9 +667,15 @@ final class DocumentStore: ObservableObject {
                 continue
             }
 
-            if let existing = documents.first(where: { $0.url == standardized }) {
-                selectDocument(existing.id)
-                reload(existing.id)
+            if let index = documents.firstIndex(where: { $0.url == standardized }) {
+                // Dragging a file onto a group reopens an already-open tab, so
+                // honor the requested nesting instead of leaving it where it
+                // was. Opening with no group keeps the current nesting.
+                if let workUnitID, documents[index].workUnitID != workUnitID {
+                    documents[index].workUnitID = workUnitID
+                }
+                selectDocument(documents[index].id)
+                reload(documents[index].id)
                 labels.register(path: standardized.path)
                 continue
             }
@@ -437,9 +703,57 @@ final class DocumentStore: ObservableObject {
         )
     }
 
-    /// The documents nested under a review work unit, in open order.
+    /// The documents nested under a group, in open order.
     func documents(inWorkUnit id: WorkUnit.ID) -> [OpenDocument] {
         documents.filter { $0.workUnitID == id }
+    }
+
+    /// Moves an open document into a group, or back to the top level when
+    /// `workUnitID` is nil. The file stays open and keeps its edits.
+    func moveDocument(_ id: OpenDocument.ID, to workUnitID: WorkUnit.ID?) {
+        guard let index = documents.firstIndex(where: { $0.id == id }),
+              documents[index].workUnitID != workUnitID else { return }
+        documents[index].workUnitID = workUnitID
+    }
+
+    /// Keeps a deleted group's documents open at the top level. The file and
+    /// any unsaved edits survive; only the sidebar nesting changes.
+    func unnestDocuments(inWorkUnit id: WorkUnit.ID) {
+        for documentID in documents(inWorkUnit: id).map(\.id) {
+            moveDocument(documentID, to: nil)
+        }
+    }
+
+    /// Accepts file URLs dropped on a group row. Already-open files move into
+    /// the group; new files open directly under it. Returns whether the drop
+    /// contained usable file URLs.
+    @discardableResult
+    func moveDroppedFiles(_ providers: [NSItemProvider], to workUnitID: WorkUnit.ID?) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+        for provider in fileProviders {
+            provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
+                guard let url = object as? URL else { return }
+                Task { @MainActor in
+                    guard let self else { return }
+                    let standardized = url.standardizedFileURL
+                    if self.documents.contains(where: { $0.url.standardizedFileURL == standardized }) {
+                        self.moveOpenDocument(at: standardized, to: workUnitID)
+                    } else {
+                        self.open(url: standardized, workUnitID: workUnitID)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private func moveOpenDocument(at url: URL, to workUnitID: WorkUnit.ID?) {
+        guard let index = documents.firstIndex(where: { $0.url.standardizedFileURL == url }),
+              documents[index].workUnitID != workUnitID else { return }
+        documents[index].workUnitID = workUnitID
     }
 
     // MARK: - Creating new files
@@ -451,9 +765,25 @@ final class DocumentStore: ObservableObject {
     @discardableResult
     func openNewMarkdown(in directory: URL, workUnitID: WorkUnit.ID? = nil) throws -> OpenDocument? {
         let url = Self.availableFileURL(baseName: "Untitled", fileExtension: "md", in: directory)
-        try "# Untitled\n".write(to: url, atomically: true, encoding: .utf8)
-        open(url: url, workUnitID: workUnitID)
-        return documents.first { $0.url == url }
+        return try openNewMarkdown(at: url, workUnitID: workUnitID)
+    }
+
+    /// Creates a named Markdown file at `url` and opens it under `workUnitID`.
+    /// Existing files are never overwritten; a save panel asks before choosing
+    /// one, so this is the last line of defense against losing a document.
+    @discardableResult
+    func openNewMarkdown(at url: URL, workUnitID: WorkUnit.ID? = nil) throws -> OpenDocument? {
+        var target = url.standardizedFileURL
+        if target.pathExtension.isEmpty { target = target.appendingPathExtension("md") }
+        guard !FileManager.default.fileExists(atPath: target.path) else {
+            throw NSError(domain: "MarkdownViewer.NewDocument", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey:
+                                     "A file named \(target.lastPathComponent) already exists there."])
+        }
+        let title = target.deletingPathExtension().lastPathComponent
+        try "# \(title)\n".write(to: target, atomically: true, encoding: .utf8)
+        open(url: target, workUnitID: workUnitID)
+        return documents.first { $0.url == target }
     }
 
     /// The first "Name.md", "Name 2.md", … in `directory` that no file
@@ -481,6 +811,110 @@ final class DocumentStore: ObservableObject {
         return nil
     }
 
+    // MARK: - Editing
+
+    /// Replaces a document's working copy. Markdown is re-rendered on every
+    /// keystroke so switching to Preview shows the current text, not the last
+    /// saved version. The file itself is untouched until `save(_:)`.
+    func edit(_ id: OpenDocument.ID, text: String) {
+        guard let index = documents.firstIndex(where: { $0.id == id }),
+              documents[index].markdown != text else { return }
+        documents[index].markdown = text
+        documents[index].html = render(markdown: text,
+                                       baseURL: documents[index].url.deletingLastPathComponent())
+        documents[index].revision &+= 1
+    }
+
+    func setEditorMode(_ mode: DocumentEditorMode, for id: OpenDocument.ID) {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].editorMode = mode
+    }
+
+    /// Writes the working copy to disk and clears its dirty state. Throws so
+    /// command handlers can surface a failure without discarding the text.
+    func save(_ id: OpenDocument.ID) throws {
+        guard let index = documents.firstIndex(where: { $0.id == id }),
+              documents[index].isDirty else { return }
+        let document = documents[index]
+        do {
+            try document.markdown.write(to: document.url, atomically: true, encoding: .utf8)
+        } catch {
+            throw error
+        }
+        documents[index].savedMarkdown = document.markdown
+        documents[index].lastModified = modificationDate(of: document.url)
+        documents[index].html = render(markdown: document.markdown,
+                                       baseURL: document.url.deletingLastPathComponent())
+        documents[index].revision &+= 1
+    }
+
+    /// Saves the visible document, recording a failure for the UI to show.
+    func saveSelected() {
+        guard let selectedID else { return }
+        do {
+            try save(selectedID)
+        } catch {
+            saveFailure = DocumentSaveFailure(
+                fileName: documents.first { $0.id == selectedID }?.fileName ?? "document",
+                message: error.localizedDescription)
+        }
+    }
+
+    func recordSaveFailure(_ error: Error, for document: OpenDocument) {
+        saveFailure = DocumentSaveFailure(fileName: document.fileName,
+                                          message: error.localizedDescription)
+    }
+
+    func dismissSaveFailure() { saveFailure = nil }
+
+    /// Discards unsaved edits in memory, returning the document to the text
+    /// last read from or written to disk.
+    func revert(_ id: OpenDocument.ID) {
+        guard let index = documents.firstIndex(where: { $0.id == id }),
+              documents[index].isDirty else { return }
+        let document = documents[index]
+        documents[index].markdown = document.savedMarkdown
+        documents[index].html = render(markdown: document.savedMarkdown,
+                                       baseURL: document.url.deletingLastPathComponent())
+        documents[index].revision &+= 1
+    }
+
+    func requestRevert(_ id: OpenDocument.ID) {
+        guard let document = documents.first(where: { $0.id == id }),
+              document.isDirty else { return }
+        pendingRevertDocumentID = id
+    }
+
+    func requestRevertSelected() {
+        guard let selectedID else { return }
+        requestRevert(selectedID)
+    }
+
+    func confirmRevertDocument() {
+        guard let id = pendingRevertDocumentID else { return }
+        pendingRevertDocumentID = nil
+        revert(id)
+    }
+
+    func cancelRevertDocument() { pendingRevertDocumentID = nil }
+
+    func requestCloseDocument(_ id: OpenDocument.ID) {
+        guard let document = documents.first(where: { $0.id == id }) else { return }
+        guard document.isDirty else {
+            close(id)
+            return
+        }
+        pendingCloseDocumentID = id
+    }
+
+    func confirmCloseDocument() {
+        guard let id = pendingCloseDocumentID else { return }
+        pendingCloseDocumentID = nil
+        close(id)
+    }
+
+    func cancelCloseDocument() { pendingCloseDocumentID = nil }
+
     // MARK: - Closing
 
     func close(_ id: OpenDocument.ID) {
@@ -494,15 +928,9 @@ final class DocumentStore: ObservableObject {
         if wasSelected {
             if documents.isEmpty {
                 selectedID = nil
-                // With no documents left, fall back to a terminal tab when
-                // one is open, then to a browser tab — without displacing a
-                // pane that is already selected and visible.
-                if selectedTerminalID == nil && selectedBrowserID == nil {
-                    selectedTerminalID = terminals.first?.id
-                }
-                if selectedTerminalID == nil && selectedBrowserID == nil {
-                    selectedBrowserID = browsers.first?.id
-                }
+                // With no documents left, fall back to an open pane without
+                // displacing one that is already selected and visible.
+                selectPaneFallback()
             } else {
                 let nextIndex = min(index, documents.count - 1)
                 // Re-selecting the neighbor document must not dismiss the
@@ -514,9 +942,9 @@ final class DocumentStore: ObservableObject {
     }
 
     func closeSelected() {
-        // With a terminal on screen, ⌘W closes that first, then a browser —
-        // not their document — with the same close confirmation as the
-        // terminal's own buttons.
+        // With a pane on screen, ⌘W closes that first — terminal, then web
+        // browser, then file browser — not their document. Terminals keep the
+        // same close confirmation as their own buttons.
         if let terminalID = selectedTerminalID {
             requestCloseTerminal(terminalID)
             return
@@ -525,48 +953,48 @@ final class DocumentStore: ObservableObject {
             closeBrowser(browserID)
             return
         }
+        if let fileBrowserID = selectedFileBrowserID {
+            closeFileBrowser(fileBrowserID)
+            return
+        }
         guard let selectedID else { return }
-        close(selectedID)
+        requestCloseDocument(selectedID)
     }
 
     /// Whether ⌘W has anything to close right now.
     var canCloseSelected: Bool {
         selectedID != nil || selectedTerminalID != nil || selectedBrowserID != nil
+            || selectedFileBrowserID != nil
     }
 
     /// The label for the ⌘W command: the visible tab kind it will close.
     var closeSelectedTitle: String {
         if selectedTerminalID != nil { return "Close Terminal" }
         if selectedBrowserID != nil { return "Close Browser" }
+        if selectedFileBrowserID != nil { return "Close File Browser" }
         return "Close Tab"
     }
 
     /// Whether ⌘R has anything to reload right now: it acts on the visible
-    /// tab, and a selected terminal or browser takes the detail column
-    /// while hiding the document it would reload.
+    /// document, and any selected pane takes the detail column while hiding
+    /// the document it would reload.
     var canRefreshSelected: Bool {
-        selectedTerminalID == nil && selectedBrowserID == nil && selectedID != nil
+        selectedTerminalID == nil && selectedBrowserID == nil
+            && selectedFileBrowserID == nil && selectedID != nil
     }
 
-    /// Closes every open document, keeping terminal tabs (and their running
+    /// Closes every open document, keeping pane tabs (and their running
     /// shells) open; with no document left, the detail column falls back to
-    /// an open terminal — the same rule `close(_:)` applies.
+    /// an open pane — the same rule `close(_:)` applies.
     func closeAllDocuments() {
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
         documents = []
         selectedID = nil
-        // The same fallback rule `close(_:)` applies: a visible browser
-        // pane keeps the column over the terminal fallback.
-        if selectedTerminalID == nil && selectedBrowserID == nil {
-            selectedTerminalID = terminals.first?.id
-        }
-        if selectedTerminalID == nil && selectedBrowserID == nil {
-            selectedBrowserID = browsers.first?.id
-        }
+        selectPaneFallback()
     }
 
-    /// Closes every open document, terminal and browser.
+    /// Closes every open document, terminal, web browser and file browser.
     func closeAll() {
         closeAllDocuments()
         for terminal in terminals {
@@ -575,57 +1003,249 @@ final class DocumentStore: ObservableObject {
         terminals = []
         selectedTerminalID = nil
         pendingCloseTerminalID = nil
+        pendingCloseDocumentID = nil
+        pendingRevertDocumentID = nil
+        pendingReloadDocumentID = nil
+        pendingSavedView = nil
         for session in browserSessions.values { session.stop() }
         browserSessions = [:]
         browsers = []
         selectedBrowserID = nil
+        fileBrowserSessions = [:]
+        fileBrowsers = []
+        selectedFileBrowserID = nil
+        selectedChatWorkUnitID = nil
     }
 
     // MARK: - Saved views
 
-    /// Snapshots the open tab list into a named, restorable view, keeping
-    /// each document's work-unit nesting.
+    /// Whether there is any tab worth saving, including panes with no
+    /// document open.
+    var canSaveCurrentView: Bool { currentViewArtifactCount > 0 }
+
+    /// The number of tabs a saved view would capture.
+    var currentViewArtifactCount: Int {
+        documents.count + terminals.count + browsers.count + fileBrowsers.count
+    }
+
+    /// Snapshots every open tab into a named, restorable view: documents,
+    /// terminals, web browsers and file browsers, each with its work-unit
+    /// nesting and the tab currently on screen.
     @discardableResult
-    func saveCurrentView(named name: String) -> SavedView? {
-        SavedViewStore.shared.save(
+    func saveCurrentView(named name: String,
+                         into savedViews: SavedViewStore) -> SavedView? {
+        savedViews.save(
             name: name,
             paths: documents.map { $0.url.path },
             workUnitIDs: documents.map { $0.workUnitID?.uuidString },
-            selectedPath: selectedDocument?.url.path
+            selectedPath: selectedDocument?.url.path,
+            terminals: terminals.map { terminal in
+                SavedTerminal(id: terminal.id,
+                              directory: terminal.workingDirectory.path,
+                              workUnitID: terminal.workUnitID?.uuidString,
+                              title: terminal.title,
+                              usesFixedTitle: terminal.usesFixedTitle)
+            },
+            webBrowsers: browsers.map { browser in
+                SavedWebBrowser(
+                    id: browser.id,
+                    url: browser.url.absoluteString,
+                    currentURL: browserSessions[browser.id]?.url.absoluteString,
+                    workUnitID: browser.workUnitID?.uuidString,
+                    title: browser.title)
+            },
+            fileBrowsers: fileBrowsers.map { browser in
+                SavedFileBrowser(
+                    id: browser.id,
+                    root: browser.rootURL.path,
+                    currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
+                    workUnitID: browser.workUnitID?.uuidString)
+            },
+            selection: selectionSnapshot
         )
     }
 
-    /// Replaces the document tab list with a saved view's files, skipping
-    /// files that no longer exist on disk and restoring each document's
-    /// work-unit nesting. Terminal tabs stay open: closing them would
-    /// terminate their shells without the confirmation every other close
-    /// path uses.
+    /// The tab on screen when a snapshot is taken. A pane wins over the
+    /// document behind it; the document path is still recorded as a fallback
+    /// when that pane is gone at restore time.
+    private var selectionSnapshot: SavedSelection {
+        var selection = SavedSelection(
+            documentPath: selectedDocument?.url.path,
+            chatWorkUnitID: selectedChatWorkUnitID?.uuidString)
+        if let terminal = selectedTerminal {
+            selection.terminalID = terminal.id
+        } else if let browser = selectedBrowser {
+            selection.webBrowserID = browser.id
+        } else if let browser = selectedFileBrowser {
+            selection.fileBrowserID = browser.id
+        }
+        return selection
+    }
+
+    /// Loads a saved view, first asking when unsaved documents would be
+    /// discarded. The view itself is unchanged until the user confirms.
+    func requestOpen(_ view: SavedView) {
+        guard hasDirtyDocuments else {
+            open(view)
+            return
+        }
+        pendingSavedView = view
+    }
+
+    func confirmOpenPendingView() {
+        guard let view = pendingSavedView else { return }
+        pendingSavedView = nil
+        open(view)
+    }
+
+    func cancelOpenPendingView() { pendingSavedView = nil }
+
+    /// Restores a saved view: documents are replaced as before, browser tabs
+    /// are rebuilt from the snapshot, and saved terminal tabs are added
+    /// alongside any shells already running — closing those would kill live
+    /// processes without the confirmation every other close path uses.
     func open(_ view: SavedView) {
         closeAllDocuments()
-        let unitIDs = view.workUnitIDs ?? []
-        for (index, path) in view.paths.enumerated() {
-            let unitID = index < unitIDs.count ? unitIDs[index] : nil
-            open(url: URL(fileURLWithPath: path),
-                 workUnitID: unitID.flatMap(UUID.init(uuidString:)))
+        restoreDocuments(paths: view.paths, workUnitIDs: view.workUnitIDs)
+        // A nil pane array means the view predates pane snapshots, so the
+        // user's current panes are left alone. An empty array is deliberate:
+        // restore a view with no pane tabs.
+        if let snapshots = view.webBrowsers { replaceWebBrowsers(with: snapshots) }
+        if let snapshots = view.fileBrowsers { replaceFileBrowsers(with: snapshots) }
+        if let snapshots = view.terminals { restoreTerminals(from: snapshots) }
+        applySelection(view.selection ?? SavedSelection(documentPath: view.selectedPath))
+    }
+
+    /// Reopens the documents from a snapshot, skipping files that no longer
+    /// exist and restoring each document's work-unit nesting. Shared by
+    /// saved views and session restore.
+    private func restoreDocuments(paths: [String], workUnitIDs: [String?]?) {
+        let unitIDs = workUnitIDs ?? []
+        for (index, path) in paths.enumerated() {
+            let rawID = index < unitIDs.count ? unitIDs[index] : nil
+            let unitID = rawID.flatMap { $0.isEmpty ? nil : UUID(uuidString: $0) }
+            open(url: URL(fileURLWithPath: path), workUnitID: unitID)
         }
-        if let selectedPath = view.selectedPath,
-           let match = documents.first(where: { $0.url.path == selectedPath }) {
-            selectDocument(match.id)
+    }
+
+    /// Adds saved terminals whose ids are not already open, so a shell that
+    /// survived a previous view load is never duplicated or killed.
+    private func restoreTerminals(from snapshots: [SavedTerminal]) {
+        for snapshot in snapshots {
+            guard !terminals.contains(where: { $0.id == snapshot.id }) else { continue }
+            let directory = URL(fileURLWithPath: snapshot.directory).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: directory.path) else { continue }
+            let workUnitID = snapshot.workUnitID.flatMap(UUID.init(uuidString:))
+            let usesFixedTitle = snapshot.usesFixedTitle
+                ?? (workUnitID != nil || snapshot.title == TerminalTab.worktreeConsoleTitle)
+            let title = usesFixedTitle && workUnitID != nil
+                ? TerminalTab.worktreeConsoleTitle
+                : snapshot.title
+            let terminal = TerminalTab(
+                id: snapshot.id,
+                workingDirectory: directory,
+                workUnitID: workUnitID,
+                title: title,
+                usesFixedTitle: usesFixedTitle)
+            terminals.append(terminal)
+        }
+    }
+
+    /// Adds saved web-browser tabs without touching existing ones; callers
+    /// that want an exact snapshot clear the pane first with
+    /// `replaceWebBrowsers(with:)`.
+    private func restoreWebBrowsers(from snapshots: [SavedWebBrowser]) {
+        for snapshot in snapshots {
+            guard !browsers.contains(where: { $0.id == snapshot.id }),
+                  let url = URL(string: snapshot.currentURL ?? snapshot.url) else { continue }
+            let browser = BrowserTab(
+                id: snapshot.id,
+                url: url,
+                workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)),
+                title: snapshot.title)
+            browsers.append(browser)
+        }
+    }
+
+    private func replaceWebBrowsers(with snapshots: [SavedWebBrowser]) {
+        for browser in browsers { browserSessions.removeValue(forKey: browser.id)?.stop() }
+        browsers = []
+        selectedBrowserID = nil
+        restoreWebBrowsers(from: snapshots)
+    }
+
+    /// Adds saved file browsers at their recorded folder, recreating the
+    /// session so the restored tab returns to where the user was browsing.
+    private func restoreFileBrowsers(from snapshots: [SavedFileBrowser]) {
+        for snapshot in snapshots {
+            guard !fileBrowsers.contains(where: { $0.id == snapshot.id }) else { continue }
+            let root = URL(fileURLWithPath: snapshot.root).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: root.path) else { continue }
+            let browser = FileBrowserTab(
+                id: snapshot.id,
+                rootURL: root,
+                workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)))
+            fileBrowsers.append(browser)
+            let initialDirectory = snapshot.currentDirectory
+                .flatMap { URL(fileURLWithPath: $0) }
+            fileBrowserSessions[browser.id] = makeFileBrowserSession(
+                rootURL: root, initialDirectory: initialDirectory)
+        }
+    }
+
+    private func replaceFileBrowsers(with snapshots: [SavedFileBrowser]) {
+        for browser in fileBrowsers { fileBrowserSessions.removeValue(forKey: browser.id) }
+        fileBrowsers = []
+        selectedFileBrowserID = nil
+        restoreFileBrowsers(from: snapshots)
+    }
+
+    /// Applies the saved visible tab, preferring panes over the document they
+    /// were covering, and falling back to the document when a saved pane is
+    /// no longer available.
+    private func applySelection(_ selection: SavedSelection) {
+        if let id = selection.terminalID,
+           terminals.contains(where: { $0.id == id }) {
+            selectTerminal(id)
+            return
+        }
+        if let id = selection.webBrowserID,
+           browsers.contains(where: { $0.id == id }) {
+            selectBrowser(id)
+            return
+        }
+        if let id = selection.fileBrowserID,
+           fileBrowsers.contains(where: { $0.id == id }) {
+            selectFileBrowser(id)
+            return
+        }
+        if let rawUnitID = selection.chatWorkUnitID,
+           let unitID = UUID(uuidString: rawUnitID) {
+            selectChat(in: unitID)
+            return
+        }
+        if let path = selection.documentPath,
+           let document = documents.first(where: { $0.url.path == path }) {
+            selectDocument(document.id)
         }
     }
 
     // MARK: - Navigation
 
     /// The index of the selected tab in the open order (documents first,
-    /// then terminals, then browsers); a visible terminal or browser wins
-    /// over the surviving document selection, so cycling follows what is on
-    /// screen.
+    /// then terminals, then web browsers, then file browsers); a visible
+    /// pane wins over the surviving document selection, so cycling follows
+    /// what is on screen.
     private var currentTabIndex: Int? {
         if let selectedTerminalID, let index = terminals.firstIndex(where: { $0.id == selectedTerminalID }) {
             return documents.count + index
         }
         if let selectedBrowserID, let index = browsers.firstIndex(where: { $0.id == selectedBrowserID }) {
             return documents.count + terminals.count + index
+        }
+        if let selectedFileBrowserID,
+           let index = fileBrowsers.firstIndex(where: { $0.id == selectedFileBrowserID }) {
+            return documents.count + terminals.count + browsers.count + index
         }
         if let selectedID, let index = documents.firstIndex(where: { $0.id == selectedID }) {
             return index
@@ -636,27 +1256,34 @@ final class DocumentStore: ObservableObject {
     private func selectTab(at index: Int) {
         let terminalBase = documents.count
         let browserBase = terminalBase + terminals.count
-        guard index >= 0, index < browserBase + browsers.count else { return }
+        let fileBrowserBase = browserBase + browsers.count
+        guard index >= 0, index < fileBrowserBase + fileBrowsers.count else { return }
         if index < documents.count {
             selectDocument(documents[index].id)
         } else if index < terminalBase + terminals.count {
             selectedBrowserID = nil
+            selectedFileBrowserID = nil
             selectedTerminalID = terminals[index - terminalBase].id
+        } else if index < fileBrowserBase {
+            selectedTerminalID = nil
+            selectedFileBrowserID = nil
+            selectedBrowserID = browsers[index - browserBase].id
         } else {
             selectedTerminalID = nil
-            selectedBrowserID = browsers[index - browserBase].id
+            selectedBrowserID = nil
+            selectedFileBrowserID = fileBrowsers[index - fileBrowserBase].id
         }
     }
 
     func selectNext() {
-        let count = documents.count + terminals.count + browsers.count
+        let count = documents.count + terminals.count + browsers.count + fileBrowsers.count
         guard count > 0 else { return }
         let index = (currentTabIndex ?? -1) + 1
         selectTab(at: index % count)
     }
 
     func selectPrevious() {
-        let count = documents.count + terminals.count + browsers.count
+        let count = documents.count + terminals.count + browsers.count + fileBrowsers.count
         guard count > 0 else { return }
         let index = (currentTabIndex ?? count) - 1
         selectTab(at: (index + count) % count)
@@ -664,15 +1291,18 @@ final class DocumentStore: ObservableObject {
 
     // MARK: - Reloading
 
-    /// Reloads a document. Skips work when the file is unchanged unless
-    /// `force` is set (e.g. a manual refresh button).
-    func reload(_ id: OpenDocument.ID, force: Bool = false) {
+    /// Reloads a document from disk. File watchers call this without
+    /// `discardChanges`, so an external write never overwrites unsaved edits.
+    func reload(_ id: OpenDocument.ID, force: Bool = false,
+                discardChanges: Bool = false) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        if documents[index].isDirty && !discardChanges { return }
         let url = documents[index].url
         let date = modificationDate(of: url)
         if !force, date == documents[index].lastModified { return }
         guard let markdown = readMarkdown(at: url) else { return }
         documents[index].markdown = markdown
+        documents[index].savedMarkdown = markdown
         documents[index].html = render(markdown: markdown, baseURL: url.deletingLastPathComponent())
         documents[index].lastModified = date
         documents[index].revision &+= 1
@@ -695,10 +1325,23 @@ final class DocumentStore: ObservableObject {
                           theme: options.currentTheme)
     }
 
-    /// Manually re-renders a document regardless of the file's modification time.
+    /// Requests a manual reload, asking first when it would discard edits.
     func refresh(_ id: OpenDocument.ID) {
-        reload(id, force: true)
+        guard let document = documents.first(where: { $0.id == id }) else { return }
+        guard document.isDirty else {
+            reload(id, force: true)
+            return
+        }
+        pendingReloadDocumentID = id
     }
+
+    func confirmReloadDocument() {
+        guard let id = pendingReloadDocumentID else { return }
+        pendingReloadDocumentID = nil
+        reload(id, force: true, discardChanges: true)
+    }
+
+    func cancelReloadDocument() { pendingReloadDocumentID = nil }
 
     /// Manually re-renders the selected document.
     func refreshSelected() {
@@ -713,6 +1356,7 @@ final class DocumentStore: ObservableObject {
         static let openPaths = "savedOpenFilePaths"
         static let openWorkUnitIDs = "savedOpenFileWorkUnitIDs"
         static let selectedPath = "savedSelectedFilePath"
+        static let panes = "savedPaneSnapshot"
     }
 
     /// Whether the user wants the set of open files remembered on exit.
@@ -725,35 +1369,72 @@ final class DocumentStore: ObservableObject {
         return defaults.bool(forKey: SessionKeys.saveOnExit)
     }
 
-    /// Persists the currently open files — and, alongside them, the review
-    /// work unit each is nested under — so they can be restored on next
-    /// launch. The unit ids ride in a parallel array; an empty string
-    /// marks a top-level document.
+    /// Persists every open tab — documents, terminals, web browsers and file
+    /// browsers — with its work-unit nesting and the visible tab, so they can
+    /// be restored on next launch. Document unit ids ride in a parallel array;
+    /// an empty string marks a top-level document. Panes are stored together
+    /// as one JSON value.
     func saveSession(defaults: UserDefaults = .standard) {
         guard savesFilesOnExit(in: defaults) else {
             defaults.removeObject(forKey: SessionKeys.openPaths)
             defaults.removeObject(forKey: SessionKeys.openWorkUnitIDs)
             defaults.removeObject(forKey: SessionKeys.selectedPath)
+            defaults.removeObject(forKey: SessionKeys.panes)
             return
         }
         defaults.set(documents.map { $0.url.path }, forKey: SessionKeys.openPaths)
         defaults.set(documents.map { $0.workUnitID?.uuidString ?? "" },
                      forKey: SessionKeys.openWorkUnitIDs)
         defaults.set(selectedDocument?.url.path, forKey: SessionKeys.selectedPath)
+
+        let panes = SavedPaneSnapshot(
+            terminals: terminals.map { terminal in
+                SavedTerminal(id: terminal.id,
+                              directory: terminal.workingDirectory.path,
+                              workUnitID: terminal.workUnitID?.uuidString,
+                              title: terminal.title,
+                              usesFixedTitle: terminal.usesFixedTitle)
+            },
+            webBrowsers: browsers.map { browser in
+                SavedWebBrowser(
+                    id: browser.id,
+                    url: browser.url.absoluteString,
+                    currentURL: browserSessions[browser.id]?.url.absoluteString,
+                    workUnitID: browser.workUnitID?.uuidString,
+                    title: browser.title)
+            },
+            fileBrowsers: fileBrowsers.map { browser in
+                SavedFileBrowser(
+                    id: browser.id,
+                    root: browser.rootURL.path,
+                    currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
+                    workUnitID: browser.workUnitID?.uuidString)
+            },
+            selection: selectionSnapshot)
+        if let data = try? JSONEncoder().encode(panes) {
+            defaults.set(data, forKey: SessionKeys.panes)
+        } else {
+            defaults.removeObject(forKey: SessionKeys.panes)
+        }
     }
 
-    /// Reopens the files saved by a previous session, respecting the
-    /// setting and each document's work-unit nesting.
+    /// Reopens the tabs saved by a previous session, respecting the setting,
+    /// every tab's work-unit nesting and the tab that was on screen. Sessions
+    /// saved before pane snapshots existed restore their documents only.
     func restoreSession(defaults: UserDefaults = .standard) {
         guard savesFilesOnExit(in: defaults) else { return }
-        guard let paths = defaults.stringArray(forKey: SessionKeys.openPaths), !paths.isEmpty else {
-            return
-        }
+        let paths = defaults.stringArray(forKey: SessionKeys.openPaths) ?? []
+        let paneData = defaults.data(forKey: SessionKeys.panes)
+        guard !paths.isEmpty || paneData != nil else { return }
         let unitIDs = defaults.stringArray(forKey: SessionKeys.openWorkUnitIDs) ?? []
-        for (index, path) in paths.enumerated() {
-            let unitID = index < unitIDs.count ? unitIDs[index] : nil
-            open(url: URL(fileURLWithPath: path),
-                 workUnitID: unitID.flatMap(UUID.init(uuidString:)))
+        restoreDocuments(paths: paths, workUnitIDs: unitIDs)
+        if let paneData,
+           let panes = try? JSONDecoder().decode(SavedPaneSnapshot.self, from: paneData) {
+            restoreTerminals(from: panes.terminals)
+            restoreWebBrowsers(from: panes.webBrowsers)
+            restoreFileBrowsers(from: panes.fileBrowsers)
+            applySelection(panes.selection)
+            return
         }
         if let selectedPath = defaults.string(forKey: SessionKeys.selectedPath),
            let match = documents.first(where: { $0.url.path == selectedPath }) {

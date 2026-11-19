@@ -14,26 +14,43 @@ struct ChatSidebarView: View {
     @EnvironmentObject private var keys: APIKeyStore
     @EnvironmentObject private var drafts: ChatDraftStore
 
-    /// Identifies the conversation (the document's path).
-    let documentPath: String
-    let documentName: String
-    /// The document's current Markdown, sent along when context is enabled.
-    let documentText: String?
+    /// The conversation to show, and the content it may draw on.
+    let scope: ChatScope
+    let context: ChatContext
 
     @FocusState private var inputFocused: Bool
 
-    private static let suggestions = [
+    private static let documentSuggestions = [
         "Summarize this document",
         "List the key points as bullets",
         "Explain the structure and headings"
     ]
 
+    private static let groupSuggestions = [
+        "Summarize the open documents in this group",
+        "What files are in this worktree?",
+        "Explain how these documents fit together"
+    ]
+
+    private var suggestions: [String] {
+        scope.isWorkUnit ? Self.groupSuggestions : Self.documentSuggestions
+    }
+
+    private var contextDescription: String {
+        guard settings.includeDocument else {
+            return "Only the conversation is sent to the model."
+        }
+        return scope.isWorkUnit
+            ? "Open documents in the group are sent with each message; name a worktree file to include it too."
+            : "The document's text is sent with each message."
+    }
+
     private var conversation: ChatStore.Conversation {
-        chat.conversation(for: documentPath)
+        chat.conversation(for: scope.id)
     }
 
     private var draft: String {
-        drafts.draft(for: documentPath)
+        drafts.draft(for: scope.id)
     }
 
     var body: some View {
@@ -57,7 +74,7 @@ struct ChatSidebarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Discuss")
                         .font(.headline)
-                    Text(documentName)
+                    Text(scope.displayName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -66,8 +83,8 @@ struct ChatSidebarView: View {
                 Spacer(minLength: 4)
                 contextToggle
                 Button {
-                    chat.clear(for: documentPath)
-                    drafts.clear(for: documentPath)
+                    chat.clear(for: scope.id)
+                    drafts.clear(for: scope.id)
                 } label: {
                     Image(systemName: "trash")
                 }
@@ -107,16 +124,23 @@ struct ChatSidebarView: View {
         .background(.bar)
     }
 
-    /// Whether the document's text is attached to each prompt.
+    /// Whether the scope's text is attached to each prompt.
     private var contextToggle: some View {
         Toggle(isOn: $settings.includeDocument) {
             Image(systemName: settings.includeDocument ? "doc.text.fill" : "doc.text")
         }
         .toggleStyle(.button)
         .controlSize(.small)
-        .help(settings.includeDocument
-              ? "The document is sent with every message"
-              : "Document text is not sent; the assistant sees the conversation only")
+        .help(contextToggleHelp)
+    }
+
+    private var contextToggleHelp: String {
+        if settings.includeDocument {
+            return scope.isWorkUnit
+                ? "Open documents and named worktree files are sent with every message"
+                : "The document is sent with every message"
+        }
+        return "Document text is not sent; the assistant sees the conversation only"
     }
 
     // MARK: - Transcript
@@ -133,7 +157,7 @@ struct ChatSidebarView: View {
                     }
                     if let streaming = conversation.streamingText {
                         AssistantRow(text: streaming,
-                                     model: chat.activeStreamModel(for: documentPath)
+                                     model: chat.activeStreamModel(for: scope.id)
                                          ?? settings.resolvedModel,
                                      isStreaming: true)
                             .equatable()
@@ -158,15 +182,15 @@ struct ChatSidebarView: View {
             Image(systemName: "sparkles")
                 .font(.system(size: 26))
                 .foregroundStyle(.tertiary)
-            Text("Ask this document anything")
+            Text(scope.isWorkUnit ? "Ask about this work group" : "Ask this document anything")
                 .font(.headline)
-            Text("Replies stream in as they are written. \(settings.includeDocument ? "The document's text is sent with each message." : "Only the conversation is sent to the model.")")
+            Text("Replies stream in as they are written. \(contextDescription)")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(Self.suggestions, id: \.self) { suggestion in
+                ForEach(suggestions, id: \.self) { suggestion in
                     Button(suggestion) {
-                        drafts.setDraft(suggestion, for: documentPath)
+                        drafts.setDraft(suggestion, for: scope.id)
                         inputFocused = true
                     }
                     .buttonStyle(.bordered)
@@ -216,7 +240,7 @@ struct ChatSidebarView: View {
             .frame(height: 72)
 
             if draft.isEmpty {
-                Text("Ask about \(documentName)…")
+                Text("Ask about \(scope.displayName)…")
                     .foregroundStyle(.placeholder)
                     .padding(.top, 4)
                     .allowsHitTesting(false)
@@ -237,7 +261,7 @@ struct ChatSidebarView: View {
     private var sendButton: some View {
         Button {
             if conversation.isStreaming {
-                chat.stopStreaming(in: documentPath)
+                chat.stopStreaming(in: scope.id)
             } else {
                 send()
             }
@@ -261,7 +285,7 @@ struct ChatSidebarView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Button {
-                chat.dismissError(for: documentPath)
+                chat.dismissError(for: scope.id)
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -279,8 +303,8 @@ struct ChatSidebarView: View {
 
     private var draftBinding: Binding<String> {
         Binding(
-            get: { drafts.draft(for: documentPath) },
-            set: { drafts.setDraft($0, for: documentPath) }
+            get: { drafts.draft(for: scope.id) },
+            set: { drafts.setDraft($0, for: scope.id) }
         )
     }
 
@@ -294,8 +318,8 @@ struct ChatSidebarView: View {
         let prompt = draft
         // Keep the draft if the send did not start (a blank prompt or a reply
         // already streaming).
-        if chat.send(prompt, in: documentPath, documentName: documentName, documentText: documentText) {
-            drafts.clear(for: documentPath)
+        if chat.send(prompt, in: scope, context: context) {
+            drafts.clear(for: scope.id)
         }
         inputFocused = true
     }
