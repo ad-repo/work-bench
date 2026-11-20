@@ -12,6 +12,8 @@ struct TerminalTab: Identifiable, Equatable {
     /// The review work unit the terminal is nested under, if any; terminals
     /// without one appear as top-level tabs.
     let workUnitID: WorkUnit.ID?
+    /// An optional sidebar tint the user picked for this tab.
+    var colorHex: String?
     /// The tab label: the title the running program reports, or the
     /// directory name until then. A worktree console keeps its role label
     /// instead of taking the shell's directory-based title.
@@ -22,11 +24,13 @@ struct TerminalTab: Identifiable, Equatable {
     init(id: UUID = UUID(),
          workingDirectory: URL,
          workUnitID: WorkUnit.ID? = nil,
+         colorHex: String? = nil,
          title: String? = nil,
          usesFixedTitle: Bool = false) {
         self.id = id
         self.workingDirectory = workingDirectory
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         self.title = title ?? workingDirectory.lastPathComponent
         self.usesFixedTitle = usesFixedTitle
     }

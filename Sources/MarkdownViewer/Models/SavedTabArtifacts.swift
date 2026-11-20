@@ -7,6 +7,7 @@ struct SavedTerminal: Codable, Equatable {
     let id: UUID
     var directory: String
     var workUnitID: String?
+    var colorHex: String?
     var title: String?
     /// Optional so snapshots saved before role labels existed still decode;
     /// work-unit terminals are treated as fixed consoles on restore.
@@ -15,11 +16,13 @@ struct SavedTerminal: Codable, Equatable {
     init(id: UUID,
          directory: String,
          workUnitID: String? = nil,
+         colorHex: String? = nil,
          title: String? = nil,
          usesFixedTitle: Bool? = nil) {
         self.id = id
         self.directory = directory
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         self.title = title
         self.usesFixedTitle = usesFixedTitle
     }
@@ -33,17 +36,20 @@ struct SavedWebBrowser: Codable, Equatable {
     var url: String
     var currentURL: String?
     var workUnitID: String?
+    var colorHex: String?
     var title: String?
 
     init(id: UUID,
          url: String,
          currentURL: String? = nil,
          workUnitID: String? = nil,
+         colorHex: String? = nil,
          title: String? = nil) {
         self.id = id
         self.url = url
         self.currentURL = currentURL
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         self.title = title
     }
 }
@@ -56,15 +62,18 @@ struct SavedFileBrowser: Codable, Equatable {
     var root: String
     var currentDirectory: String?
     var workUnitID: String?
+    var colorHex: String?
 
     init(id: UUID,
          root: String,
          currentDirectory: String? = nil,
-         workUnitID: String? = nil) {
+         workUnitID: String? = nil,
+         colorHex: String? = nil) {
         self.id = id
         self.root = root
         self.currentDirectory = currentDirectory
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
     }
 }
 

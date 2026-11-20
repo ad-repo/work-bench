@@ -92,6 +92,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// Label IDs attached to this group, independent of the labels on its
     /// files. Missing in records saved before group labels existed.
     var labelIDs: [UUID]
+    /// An optional sidebar tint the user picked for this group.
+    var colorHex: String?
     /// When the group was created.
     let createdAt: Date
     /// When the review was archived, if it was — archiving keeps the
@@ -105,6 +107,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          title: String,
          worktreePath: String = "",
          labelIDs: [UUID] = [],
+         colorHex: String? = nil,
          createdAt: Date = Date(),
          archivedAt: Date? = nil) {
         self.id = id
@@ -114,6 +117,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.title = title
         self.worktreePath = worktreePath
         self.labelIDs = labelIDs
+        self.colorHex = colorHex
         self.createdAt = createdAt
         self.archivedAt = archivedAt
     }
@@ -122,6 +126,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     init(id: UUID = UUID(),
          title: String,
          labelIDs: [UUID] = [],
+         colorHex: String? = nil,
          createdAt: Date = Date()) {
         self.init(id: id,
                   sourceURL: Self.emptySourceURL,
@@ -129,6 +134,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
                   title: title,
                   worktreePath: "",
                   labelIDs: labelIDs,
+                  colorHex: colorHex,
                   createdAt: createdAt)
     }
 
@@ -143,6 +149,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         title = try container.decode(String.self, forKey: .title)
         worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
         labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
+        colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
@@ -155,6 +162,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case title
         case worktreePath
         case labelIDs
+        case colorHex
         case createdAt
         case archivedAt
     }

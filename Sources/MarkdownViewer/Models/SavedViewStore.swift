@@ -11,6 +11,9 @@ struct SavedView: Identifiable, Codable, Equatable {
     /// `paths`; nil entries — and a nil array, for snapshots saved before
     /// nesting existed — mean top-level tabs.
     var workUnitIDs: [String?]?
+    /// The sidebar color each path carries, aligned with `paths`; nil entries
+    /// and a nil array mean uncolored tabs, including older snapshots.
+    var colors: [String?]?
     var selectedPath: String?
     /// Optional so views saved before pane snapshots existed still decode;
     /// nil means the view records only its documents.
@@ -20,7 +23,8 @@ struct SavedView: Identifiable, Codable, Equatable {
     var selection: SavedSelection?
 
     init(id: UUID = UUID(), name: String, paths: [String],
-         workUnitIDs: [String?]? = nil, selectedPath: String? = nil,
+         workUnitIDs: [String?]? = nil, colors: [String?]? = nil,
+         selectedPath: String? = nil,
          terminals: [SavedTerminal]? = nil,
          webBrowsers: [SavedWebBrowser]? = nil,
          fileBrowsers: [SavedFileBrowser]? = nil,
@@ -29,6 +33,7 @@ struct SavedView: Identifiable, Codable, Equatable {
         self.name = name
         self.paths = paths
         self.workUnitIDs = workUnitIDs
+        self.colors = colors
         self.selectedPath = selectedPath
         self.terminals = terminals
         self.webBrowsers = webBrowsers
@@ -72,12 +77,27 @@ final class SavedViewStore: ObservableObject {
             .appendingPathComponent("saved-views.json")
     }
 
+    /// Stores an already-built snapshot under its own name, replacing any
+    /// existing view with the same name.
+    @discardableResult
+    func save(_ view: SavedView) -> SavedView? {
+        save(name: view.name,
+             paths: view.paths,
+             workUnitIDs: view.workUnitIDs,
+             colors: view.colors,
+             selectedPath: view.selectedPath,
+             terminals: view.terminals,
+             webBrowsers: view.webBrowsers,
+             fileBrowsers: view.fileBrowsers,
+             selection: view.selection)
+    }
+
     /// Stores a snapshot, replacing any existing view with the same name.
     /// Returns nil when the name is blank or there are no tabs to save; a view
     /// holding only terminal, browser or file-browser tabs is still valid.
     @discardableResult
     func save(name: String, paths: [String], workUnitIDs: [String?]? = nil,
-              selectedPath: String?,
+              colors: [String?]? = nil, selectedPath: String?,
               terminals: [SavedTerminal]? = nil,
               webBrowsers: [SavedWebBrowser]? = nil,
               fileBrowsers: [SavedFileBrowser]? = nil,
@@ -88,7 +108,8 @@ final class SavedViewStore: ObservableObject {
                 || !(webBrowsers ?? []).isEmpty || !(fileBrowsers ?? []).isEmpty
         else { return nil }
         let view = SavedView(name: trimmed, paths: paths,
-                             workUnitIDs: workUnitIDs, selectedPath: selectedPath,
+                             workUnitIDs: workUnitIDs, colors: colors,
+                             selectedPath: selectedPath,
                              terminals: terminals, webBrowsers: webBrowsers,
                              fileBrowsers: fileBrowsers, selection: selection)
         views.removeAll { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }

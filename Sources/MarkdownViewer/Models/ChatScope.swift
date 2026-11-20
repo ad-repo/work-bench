@@ -38,9 +38,20 @@ struct ChatContextDocument: Equatable {
     let text: String
 }
 
+/// A browser tab offered to a group chat. The model receives its title and
+/// current URL; `LLMClient` may fetch only URLs listed here.
+struct ChatContextBrowserPage: Equatable {
+    let id: UUID
+    let title: String
+    let url: String
+}
+
 /// The content a scope can draw on when composing the next request.
 struct ChatContext: Equatable {
     var documents: [ChatContextDocument] = []
+    /// Browser tabs nested in the same group, and the only URLs the chat's
+    /// fetch tool may read. Never populated for a document chat.
+    var browserPages: [ChatContextBrowserPage] = []
     /// The worktree whose files the assistant may read when the user asks
     /// about them by name. Nil for a top-level document chat.
     var worktreeRootPath: String?

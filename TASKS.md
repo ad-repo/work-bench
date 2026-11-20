@@ -412,3 +412,72 @@
       one menu without showing worktree-only actions for empty groups
 - [x] Add or update sidebar tests for the unified nest menu
 - [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# View Switch Recovery
+
+- [x] Snapshot the tabs a view load replaces into an in-memory one-step
+      history, reusing the saved-view snapshot format
+- [x] Let every load refresh that snapshot so restore toggles between the last
+      two arrangements
+- [x] Route restore through the dirty-document confirmation
+- [x] Add **Tabs → Restore Previous View** and a sidebar undo button that
+      appears only while a restore is available
+- [x] Tests: restore documents, nesting, colors, panes and visible tab;
+      toggle back; no-op without history; dirty-edit confirmation
+
+## Verify
+
+- `swift build` — passes (one pre-existing `DocumentStore.swift:127`
+  main-actor warning).
+- `swift test` — 212 tests in 23 suites pass.
+- Manual: open a few tabs, load a saved view, then use **Tabs → Restore
+  Previous View** or the sidebar undo button; the replaced arrangement comes
+  back, and the command switches back if used again.
+
+# Sidebar Tab Colors
+
+- [x] Add optional `colorHex` to documents, terminals, web browsers, file
+      browsers and work units, with backward-compatible decoding
+- [x] Persist colors through saved views, session snapshots and work-unit
+      records
+- [x] Add store actions to set or clear a color for each tab kind and group
+- [x] Put a small clickable color circle on each tab, group and Discuss row,
+      opening a palette plus the system color picker
+- [x] Paint the tab row itself — background wash and icon tint — rather than
+      previewing the color in the button
+- [x] Make a nest's color cover every tab inside it while the nest has one;
+      per-tab color controls return when the nest color is cleared
+- [x] Tests: model round-trips, saved-view/session colors, group persistence,
+      sidebar mapping and nest-wide color inheritance
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+## Verify
+
+- `swift build` — passes (one pre-existing `DocumentStore.swift:127`
+  main-actor warning).
+- `swift test` — 208 tests in 22 suites pass.
+- Manual: each document, terminal, browser, file-browser, group and Discuss
+  row shows a small hollow circle; click it, pick a palette swatch or a custom
+  color, and the row's background and icon tint. Applying a color to a group
+  tints every row in its nest; nested tabs' individual color controls hide
+  while the nest owns the color and return after **No Color**. Group colors
+  survive relaunch; tab colors survive saved views and session restore.
+
+# Group Chat URL Fetching
+
+- [x] Drop the in-progress DOM text capture and keep only each nested browser's
+      title and current URL as context metadata
+- [x] Extend `LLMClient` with an OpenAI-compatible `fetch_url` tool: bounded
+      HTML-to-text fetching, exact allowlist enforcement, redirect checks, and
+      tool-result continuation of the streamed reply
+- [x] Pass only the group's browser URLs into `LLMClient.Request` and tell the
+      model which pages it may fetch; document chats get no fetch tool
+- [x] Update the group Discuss context copy to describe browser URL fetching
+- [x] Add tests for tool request bodies, streamed tool calls, allowlist
+      rejection, fetch-and-continue replies, and nest scoping
+- [x] Restore the bounded SSE fragment accumulator after the tool-call parser rewrite
+- [x] Cap fetched bytes while streaming the response instead of buffering an
+      unknown-length page
+- [x] Ignore URL fragments when matching a tool-call URL to the allowlist
+- [x] Keep reply text streaming incrementally while tool-call fragments accumulate
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle

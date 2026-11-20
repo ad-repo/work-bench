@@ -41,7 +41,7 @@ struct ChatSidebarView: View {
             return "Only the conversation is sent to the model."
         }
         return scope.isWorkUnit
-            ? "Open documents in the group are sent with each message; name a worktree file to include it too."
+            ? "Open documents and the group's browser URLs are sent with each message; the assistant can fetch one of those pages or a worktree file you name."
             : "The document's text is sent with each message."
     }
 
@@ -137,7 +137,7 @@ struct ChatSidebarView: View {
     private var contextToggleHelp: String {
         if settings.includeDocument {
             return scope.isWorkUnit
-                ? "Open documents and named worktree files are sent with every message"
+                ? "Open documents, this group's browser URLs, and named worktree files are available for every message"
                 : "The document is sent with every message"
         }
         return "Document text is not sent; the assistant sees the conversation only"

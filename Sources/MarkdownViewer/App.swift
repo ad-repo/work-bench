@@ -85,6 +85,11 @@ struct MarkdownViewerApp: App {
                     }
                 }
                 .disabled(savedViews.views.isEmpty)
+                Divider()
+                Button("Restore Previous View") {
+                    store.requestRestorePreviousView()
+                }
+                .disabled(!store.canRestorePreviousView)
             }
 
             SidebarCommands()

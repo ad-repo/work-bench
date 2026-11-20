@@ -71,6 +71,10 @@ final class DocumentStore: ObservableObject {
     /// A saved view waiting for the user to confirm that unsaved documents
     /// may be discarded before it is loaded.
     @Published private(set) var pendingSavedView: SavedView?
+    /// The tabs replaced by the last view load, kept in memory so an
+    /// accidental switch can be undone once. Every load refreshes it, making
+    /// the restore command toggle between the last two arrangements.
+    @Published private(set) var previousView: SavedView?
     /// The most recent save error, shown as an alert by the root view.
     @Published private(set) var saveFailure: DocumentSaveFailure?
 
@@ -535,6 +539,19 @@ final class DocumentStore: ObservableObject {
         browsers.filter { $0.workUnitID == id }
     }
 
+    /// Browser tabs offered to a group's Discuss panel. A running session's
+    /// current URL wins over the tab's original URL; tabs from other nests are
+    /// never included, so neither their titles nor their URLs are fetchable.
+    func chatBrowserPages(inWorkUnit id: WorkUnit.ID) -> [ChatContextBrowserPage] {
+        browsers(inWorkUnit: id).map { browser in
+            let session = browserSessions[browser.id]
+            return ChatContextBrowserPage(
+                id: browser.id,
+                title: session?.title ?? browser.title,
+                url: session?.url.absoluteString ?? browser.url.absoluteString)
+        }
+    }
+
     /// The tab's browser session, created (and loading its page) on first
     /// request; the session's title updates stream back into the tab list.
     /// Returns nil for an id that is not an open tab.
@@ -640,6 +657,36 @@ final class DocumentStore: ObservableObject {
         open(urls: session.selectedFiles.map(\.url), workUnitID: browser.workUnitID)
     }
 
+    // MARK: - Sidebar colors
+
+    /// Sets or clears the sidebar tint on one open document tab.
+    func setDocumentColor(_ colorHex: String?, for id: OpenDocument.ID) {
+        guard let index = documents.firstIndex(where: { $0.id == id }),
+              documents[index].colorHex != colorHex else { return }
+        documents[index].colorHex = colorHex
+    }
+
+    /// Sets or clears the sidebar tint on one terminal tab.
+    func setTerminalColor(_ colorHex: String?, for id: TerminalTab.ID) {
+        guard let index = terminals.firstIndex(where: { $0.id == id }),
+              terminals[index].colorHex != colorHex else { return }
+        terminals[index].colorHex = colorHex
+    }
+
+    /// Sets or clears the sidebar tint on one web-browser tab.
+    func setBrowserColor(_ colorHex: String?, for id: BrowserTab.ID) {
+        guard let index = browsers.firstIndex(where: { $0.id == id }),
+              browsers[index].colorHex != colorHex else { return }
+        browsers[index].colorHex = colorHex
+    }
+
+    /// Sets or clears the sidebar tint on one file-browser tab.
+    func setFileBrowserColor(_ colorHex: String?, for id: FileBrowserTab.ID) {
+        guard let index = fileBrowsers.firstIndex(where: { $0.id == id }),
+              fileBrowsers[index].colorHex != colorHex else { return }
+        fileBrowsers[index].colorHex = colorHex
+    }
+
     // MARK: - Opening
 
     /// Shows the file-open panel and opens the chosen files, nesting them
@@ -656,7 +703,7 @@ final class DocumentStore: ObservableObject {
         }
     }
 
-    func open(urls: [URL], workUnitID: WorkUnit.ID? = nil) {
+    func open(urls: [URL], workUnitID: WorkUnit.ID? = nil, colorHex: String? = nil) {
         for url in urls {
             let standardized = url.standardizedFileURL
 
@@ -674,12 +721,17 @@ final class DocumentStore: ObservableObject {
                 if let workUnitID, documents[index].workUnitID != workUnitID {
                     documents[index].workUnitID = workUnitID
                 }
+                if let colorHex, documents[index].colorHex != colorHex {
+                    documents[index].colorHex = colorHex
+                }
                 selectDocument(documents[index].id)
                 reload(documents[index].id)
                 labels.register(path: standardized.path)
                 continue
             }
-            guard let document = makeDocument(for: standardized, workUnitID: workUnitID) else { continue }
+            guard let document = makeDocument(for: standardized,
+                                              workUnitID: workUnitID,
+                                              colorHex: colorHex) else { continue }
             documents.append(document)
             selectDocument(document.id)
             startWatching(document)
@@ -687,11 +739,13 @@ final class DocumentStore: ObservableObject {
         }
     }
 
-    func open(url: URL, workUnitID: WorkUnit.ID? = nil) {
-        open(urls: [url], workUnitID: workUnitID)
+    func open(url: URL, workUnitID: WorkUnit.ID? = nil, colorHex: String? = nil) {
+        open(urls: [url], workUnitID: workUnitID, colorHex: colorHex)
     }
 
-    private func makeDocument(for url: URL, workUnitID: WorkUnit.ID? = nil) -> OpenDocument? {
+    private func makeDocument(for url: URL,
+                              workUnitID: WorkUnit.ID? = nil,
+                              colorHex: String? = nil) -> OpenDocument? {
         guard let markdown = readMarkdown(at: url) else { return nil }
         let html = render(markdown: markdown, baseURL: url.deletingLastPathComponent())
         return OpenDocument(
@@ -699,7 +753,8 @@ final class DocumentStore: ObservableObject {
             markdown: markdown,
             html: html,
             lastModified: modificationDate(of: url),
-            workUnitID: workUnitID
+            workUnitID: workUnitID,
+            colorHex: colorHex
         )
     }
 
@@ -1034,15 +1089,26 @@ final class DocumentStore: ObservableObject {
     @discardableResult
     func saveCurrentView(named name: String,
                          into savedViews: SavedViewStore) -> SavedView? {
-        savedViews.save(
+        guard let view = currentViewSnapshot(named: name) else { return nil }
+        return savedViews.save(view)
+    }
+
+    /// The current tabs as a restorable snapshot, or nil when nothing is
+    /// open. Shared by saving a named view and by the one-step restore of the
+    /// tabs a view switch replaced.
+    private func currentViewSnapshot(named name: String) -> SavedView? {
+        guard currentViewArtifactCount > 0 else { return nil }
+        return SavedView(
             name: name,
             paths: documents.map { $0.url.path },
             workUnitIDs: documents.map { $0.workUnitID?.uuidString },
+            colors: documents.map(\.colorHex),
             selectedPath: selectedDocument?.url.path,
             terminals: terminals.map { terminal in
                 SavedTerminal(id: terminal.id,
                               directory: terminal.workingDirectory.path,
                               workUnitID: terminal.workUnitID?.uuidString,
+                              colorHex: terminal.colorHex,
                               title: terminal.title,
                               usesFixedTitle: terminal.usesFixedTitle)
             },
@@ -1052,6 +1118,7 @@ final class DocumentStore: ObservableObject {
                     url: browser.url.absoluteString,
                     currentURL: browserSessions[browser.id]?.url.absoluteString,
                     workUnitID: browser.workUnitID?.uuidString,
+                    colorHex: browser.colorHex,
                     title: browser.title)
             },
             fileBrowsers: fileBrowsers.map { browser in
@@ -1059,7 +1126,8 @@ final class DocumentStore: ObservableObject {
                     id: browser.id,
                     root: browser.rootURL.path,
                     currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
-                    workUnitID: browser.workUnitID?.uuidString)
+                    workUnitID: browser.workUnitID?.uuidString,
+                    colorHex: browser.colorHex)
             },
             selection: selectionSnapshot
         )
@@ -1100,13 +1168,29 @@ final class DocumentStore: ObservableObject {
 
     func cancelOpenPendingView() { pendingSavedView = nil }
 
+    /// Whether a view switch can be undone: the tabs replaced by the last
+    /// load are still held in memory.
+    var canRestorePreviousView: Bool { previousView != nil }
+
+    /// Restores the tabs replaced by the last view load, asking first when
+    /// the current documents have unsaved edits. The load itself refreshes
+    /// `previousView`, so the command switches back and forth between the
+    /// last two arrangements.
+    func requestRestorePreviousView() {
+        guard let previousView else { return }
+        requestOpen(previousView)
+    }
+
     /// Restores a saved view: documents are replaced as before, browser tabs
     /// are rebuilt from the snapshot, and saved terminal tabs are added
     /// alongside any shells already running — closing those would kill live
     /// processes without the confirmation every other close path uses.
     func open(_ view: SavedView) {
+        rememberReplacedTabs()
         closeAllDocuments()
-        restoreDocuments(paths: view.paths, workUnitIDs: view.workUnitIDs)
+        restoreDocuments(paths: view.paths,
+                         workUnitIDs: view.workUnitIDs,
+                         colors: view.colors)
         // A nil pane array means the view predates pane snapshots, so the
         // user's current panes are left alone. An empty array is deliberate:
         // restore a view with no pane tabs.
@@ -1116,15 +1200,29 @@ final class DocumentStore: ObservableObject {
         applySelection(view.selection ?? SavedSelection(documentPath: view.selectedPath))
     }
 
+    /// Remembers the tabs about to be replaced so the switch can be undone
+    /// once. With nothing open there is nothing to lose, so any earlier
+    /// snapshot stays available.
+    private func rememberReplacedTabs() {
+        guard let snapshot = currentViewSnapshot(named: "Previous Tabs") else { return }
+        previousView = snapshot
+    }
+
     /// Reopens the documents from a snapshot, skipping files that no longer
-    /// exist and restoring each document's work-unit nesting. Shared by
-    /// saved views and session restore.
-    private func restoreDocuments(paths: [String], workUnitIDs: [String?]?) {
+    /// exist and restoring each document's work-unit nesting and color.
+    /// Shared by saved views and session restore.
+    private func restoreDocuments(paths: [String],
+                                  workUnitIDs: [String?]?,
+                                  colors: [String?]? = nil) {
         let unitIDs = workUnitIDs ?? []
+        let colors = colors ?? []
         for (index, path) in paths.enumerated() {
             let rawID = index < unitIDs.count ? unitIDs[index] : nil
             let unitID = rawID.flatMap { $0.isEmpty ? nil : UUID(uuidString: $0) }
-            open(url: URL(fileURLWithPath: path), workUnitID: unitID)
+            let colorHex = index < colors.count ? colors[index] : nil
+            open(url: URL(fileURLWithPath: path),
+                 workUnitID: unitID,
+                 colorHex: colorHex)
         }
     }
 
@@ -1145,6 +1243,7 @@ final class DocumentStore: ObservableObject {
                 id: snapshot.id,
                 workingDirectory: directory,
                 workUnitID: workUnitID,
+                colorHex: snapshot.colorHex,
                 title: title,
                 usesFixedTitle: usesFixedTitle)
             terminals.append(terminal)
@@ -1162,6 +1261,7 @@ final class DocumentStore: ObservableObject {
                 id: snapshot.id,
                 url: url,
                 workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)),
+                colorHex: snapshot.colorHex,
                 title: snapshot.title)
             browsers.append(browser)
         }
@@ -1184,7 +1284,8 @@ final class DocumentStore: ObservableObject {
             let browser = FileBrowserTab(
                 id: snapshot.id,
                 rootURL: root,
-                workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)))
+                workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)),
+                colorHex: snapshot.colorHex)
             fileBrowsers.append(browser)
             let initialDirectory = snapshot.currentDirectory
                 .flatMap { URL(fileURLWithPath: $0) }
@@ -1355,6 +1456,7 @@ final class DocumentStore: ObservableObject {
         static let saveOnExit = "saveFilesOnExit"
         static let openPaths = "savedOpenFilePaths"
         static let openWorkUnitIDs = "savedOpenFileWorkUnitIDs"
+        static let openColors = "savedOpenFileColors"
         static let selectedPath = "savedSelectedFilePath"
         static let panes = "savedPaneSnapshot"
     }
@@ -1378,6 +1480,7 @@ final class DocumentStore: ObservableObject {
         guard savesFilesOnExit(in: defaults) else {
             defaults.removeObject(forKey: SessionKeys.openPaths)
             defaults.removeObject(forKey: SessionKeys.openWorkUnitIDs)
+            defaults.removeObject(forKey: SessionKeys.openColors)
             defaults.removeObject(forKey: SessionKeys.selectedPath)
             defaults.removeObject(forKey: SessionKeys.panes)
             return
@@ -1385,6 +1488,7 @@ final class DocumentStore: ObservableObject {
         defaults.set(documents.map { $0.url.path }, forKey: SessionKeys.openPaths)
         defaults.set(documents.map { $0.workUnitID?.uuidString ?? "" },
                      forKey: SessionKeys.openWorkUnitIDs)
+        defaults.set(documents.map { $0.colorHex ?? "" }, forKey: SessionKeys.openColors)
         defaults.set(selectedDocument?.url.path, forKey: SessionKeys.selectedPath)
 
         let panes = SavedPaneSnapshot(
@@ -1392,6 +1496,7 @@ final class DocumentStore: ObservableObject {
                 SavedTerminal(id: terminal.id,
                               directory: terminal.workingDirectory.path,
                               workUnitID: terminal.workUnitID?.uuidString,
+                              colorHex: terminal.colorHex,
                               title: terminal.title,
                               usesFixedTitle: terminal.usesFixedTitle)
             },
@@ -1401,6 +1506,7 @@ final class DocumentStore: ObservableObject {
                     url: browser.url.absoluteString,
                     currentURL: browserSessions[browser.id]?.url.absoluteString,
                     workUnitID: browser.workUnitID?.uuidString,
+                    colorHex: browser.colorHex,
                     title: browser.title)
             },
             fileBrowsers: fileBrowsers.map { browser in
@@ -1408,7 +1514,8 @@ final class DocumentStore: ObservableObject {
                     id: browser.id,
                     root: browser.rootURL.path,
                     currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
-                    workUnitID: browser.workUnitID?.uuidString)
+                    workUnitID: browser.workUnitID?.uuidString,
+                    colorHex: browser.colorHex)
             },
             selection: selectionSnapshot)
         if let data = try? JSONEncoder().encode(panes) {
@@ -1427,7 +1534,10 @@ final class DocumentStore: ObservableObject {
         let paneData = defaults.data(forKey: SessionKeys.panes)
         guard !paths.isEmpty || paneData != nil else { return }
         let unitIDs = defaults.stringArray(forKey: SessionKeys.openWorkUnitIDs) ?? []
-        restoreDocuments(paths: paths, workUnitIDs: unitIDs)
+        let colors = defaults.stringArray(forKey: SessionKeys.openColors) ?? []
+        restoreDocuments(paths: paths,
+                         workUnitIDs: unitIDs,
+                         colors: colors.map { $0.isEmpty ? nil : $0 })
         if let paneData,
            let panes = try? JSONDecoder().decode(SavedPaneSnapshot.self, from: paneData) {
             restoreTerminals(from: panes.terminals)

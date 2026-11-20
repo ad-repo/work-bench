@@ -187,15 +187,18 @@ struct MainView: View {
         }
     }
 
-    /// Every document open under the unit, including unsaved edits, plus the
-    /// worktree root the assistant may read from on request.
+    /// Every artifact open under the unit: documents including unsaved edits,
+    /// browser tabs whose URLs the assistant may fetch, and the worktree root
+    /// it may read from on request. Nothing from another nest is included.
     private func groupChatContext(for unit: WorkUnit) -> ChatContext {
         let documents = store.documents(inWorkUnit: unit.id).map {
             ChatContextDocument(name: $0.fileName, text: $0.markdown)
         }
-        // Empty groups have no worktree to index; only git-backed units offer
-        // on-demand file reads to the assistant.
+        let browserPages = store.chatBrowserPages(inWorkUnit: unit.id)
+        // Empty groups have no worktree to index, but can still own browser
+        // tabs whose URLs are safe to fetch.
         return ChatContext(documents: documents,
+                           browserPages: browserPages,
                            worktreeRootPath: unit.hasWorktree ? unit.worktreePath : nil)
     }
 

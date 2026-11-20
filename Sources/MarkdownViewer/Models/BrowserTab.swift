@@ -9,6 +9,8 @@ struct BrowserTab: Identifiable, Equatable {
     /// The review work unit the browser is nested under, if any; browsers
     /// without one appear as top-level tabs.
     let workUnitID: WorkUnit.ID?
+    /// An optional sidebar tint the user picked for this tab.
+    var colorHex: String?
     /// The tab label: the page title once it loads, or the URL's host until
     /// then.
     var title: String
@@ -16,10 +18,12 @@ struct BrowserTab: Identifiable, Equatable {
     init(id: UUID = UUID(),
          url: URL,
          workUnitID: WorkUnit.ID? = nil,
+         colorHex: String? = nil,
          title: String? = nil) {
         self.id = id
         self.url = url
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         self.title = title ?? url.host ?? url.absoluteString
     }
 }

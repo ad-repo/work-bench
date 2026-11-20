@@ -143,6 +143,14 @@ final class WorkUnitStore: ObservableObject {
         persist()
     }
 
+    /// Sets or clears the sidebar tint recorded on one group.
+    func setColor(_ colorHex: String?, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }),
+              units[index].colorHex != colorHex else { return }
+        units[index].colorHex = colorHex
+        persist()
+    }
+
     /// Replaces the labels attached to a group. Label IDs belong to
     /// `LabelStore`; this store only records which ones the group carries.
     func setLabels(_ labelIDs: [UUID], for id: WorkUnit.ID) {

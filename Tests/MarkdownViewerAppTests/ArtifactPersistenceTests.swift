@@ -51,10 +51,15 @@ struct ArtifactPersistenceTests {
         let unitID = UUID()
         let documentURL = root.appendingPathComponent("doc.md")
         store.open(url: documentURL, workUnitID: unitID)
+        let document = try #require(store.documents.first)
         let terminal = store.openTerminal(in: root, workUnitID: unitID)
         let browser = store.openBrowserTab(url: makeURL("https://example.com/pr/1"),
                                            workUnitID: unitID)
         let fileBrowser = store.openFileBrowser(rootURL: root, workUnitID: unitID)
+        store.setDocumentColor("#0091FF", for: document.id)
+        store.setTerminalColor("#46A758", for: terminal.id)
+        store.setBrowserColor("#FFB224", for: browser.id)
+        store.setFileBrowserColor("#8E4EC6", for: fileBrowser.id)
         let session = try #require(store.fileBrowserSession(fileBrowser.id))
         let docs = root.appendingPathComponent("Docs", isDirectory: true)
         #expect(session.navigate(to: docs))
@@ -64,17 +69,21 @@ struct ArtifactPersistenceTests {
 
         #expect(view.paths == [documentURL.path])
         #expect(view.workUnitIDs == [unitID.uuidString])
+        #expect(view.colors == ["#0091FF"])
         #expect(view.terminals == [SavedTerminal(id: terminal.id,
                                                  directory: root.path,
                                                  workUnitID: unitID.uuidString,
+                                                 colorHex: "#46A758",
                                                  title: TerminalTab.worktreeConsoleTitle,
                                                  usesFixedTitle: true)])
         #expect(view.webBrowsers?.map(\.id) == [browser.id])
         #expect(view.webBrowsers?.first?.url == "https://example.com/pr/1")
         #expect(view.webBrowsers?.first?.workUnitID == unitID.uuidString)
+        #expect(view.webBrowsers?.first?.colorHex == "#FFB224")
         #expect(view.fileBrowsers?.map(\.id) == [fileBrowser.id])
         #expect(view.fileBrowsers?.first?.root == root.path)
         #expect(view.fileBrowsers?.first?.workUnitID == unitID.uuidString)
+        #expect(view.fileBrowsers?.first?.colorHex == "#8E4EC6")
         #expect(view.fileBrowsers?.first?.currentDirectory == docs.path)
         #expect(view.selection?.fileBrowserID == fileBrowser.id)
         #expect(view.artifactCount == 4)
@@ -126,15 +135,19 @@ struct ArtifactPersistenceTests {
             name: "Everything",
             paths: [documentURL.path],
             workUnitIDs: [unitID.uuidString],
+            colors: ["#0091FF"],
             selectedPath: documentURL.path,
             terminals: [SavedTerminal(id: terminalID, directory: root.path,
-                                      workUnitID: unitID.uuidString)],
+                                      workUnitID: unitID.uuidString,
+                                      colorHex: "#46A758")],
             webBrowsers: [SavedWebBrowser(id: browserID,
                                           url: "https://example.com/pr/1",
-                                          workUnitID: unitID.uuidString)],
+                                          workUnitID: unitID.uuidString,
+                                          colorHex: "#FFB224")],
             fileBrowsers: [SavedFileBrowser(id: fileBrowserID, root: root.path,
                                             currentDirectory: docs.path,
-                                            workUnitID: unitID.uuidString)],
+                                            workUnitID: unitID.uuidString,
+                                            colorHex: "#8E4EC6")],
             selection: SavedSelection(documentPath: documentURL.path,
                                       fileBrowserID: fileBrowserID))
 
@@ -142,16 +155,20 @@ struct ArtifactPersistenceTests {
 
         #expect(store.documents.map(\.url.path) == [documentURL.path])
         #expect(store.documents.first?.workUnitID == unitID)
+        #expect(store.documents.first?.colorHex == "#0091FF")
         #expect(store.terminals.map(\.id) == [terminalID])
         #expect(store.terminals.first?.workUnitID == unitID)
+        #expect(store.terminals.first?.colorHex == "#46A758")
         #expect(store.terminals.first?.title == TerminalTab.worktreeConsoleTitle)
         #expect(store.terminals.first?.usesFixedTitle == true)
         #expect(store.terminals.first?.workingDirectory.path == root.path)
         #expect(store.browsers.map(\.id) == [browserID])
         #expect(store.browsers.first?.workUnitID == unitID)
+        #expect(store.browsers.first?.colorHex == "#FFB224")
         #expect(store.browsers.first?.url.absoluteString == "https://example.com/pr/1")
         #expect(store.fileBrowsers.map(\.id) == [fileBrowserID])
         #expect(store.fileBrowsers.first?.workUnitID == unitID)
+        #expect(store.fileBrowsers.first?.colorHex == "#8E4EC6")
         #expect(store.fileBrowsers.first?.rootURL.path == root.path)
         #expect(store.fileBrowsers.first?.title == FileBrowserTab.worktreeTitle)
         #expect(store.fileBrowserSession(fileBrowserID)?.currentDirectory.path == docs.path)
@@ -210,10 +227,15 @@ struct ArtifactPersistenceTests {
         let documentURL = root.appendingPathComponent("doc.md")
         let docs = root.appendingPathComponent("Docs", isDirectory: true)
         store.open(url: documentURL, workUnitID: unitID)
+        let document = try #require(store.documents.first)
         let terminal = store.openTerminal(in: root, workUnitID: unitID)
         let browser = store.openBrowserTab(url: makeURL("https://example.com/pr/2"),
                                            workUnitID: unitID)
         let fileBrowser = store.openFileBrowser(rootURL: root, workUnitID: unitID)
+        store.setDocumentColor("#0091FF", for: document.id)
+        store.setTerminalColor("#46A758", for: terminal.id)
+        store.setBrowserColor("#FFB224", for: browser.id)
+        store.setFileBrowserColor("#8E4EC6", for: fileBrowser.id)
         let session = try #require(store.fileBrowserSession(fileBrowser.id))
         #expect(session.navigate(to: docs))
         store.selectTerminal(terminal.id)
@@ -224,14 +246,18 @@ struct ArtifactPersistenceTests {
         restored.restoreSession(defaults: defaults)
 
         #expect(restored.documents.first?.workUnitID == unitID)
+        #expect(restored.documents.first?.colorHex == "#0091FF")
         #expect(restored.terminals.map(\.id) == [terminal.id])
         #expect(restored.terminals.first?.workUnitID == unitID)
+        #expect(restored.terminals.first?.colorHex == "#46A758")
         #expect(restored.terminals.first?.title == TerminalTab.worktreeConsoleTitle)
         #expect(restored.terminals.first?.usesFixedTitle == true)
         #expect(restored.browsers.map(\.id) == [browser.id])
         #expect(restored.browsers.first?.workUnitID == unitID)
+        #expect(restored.browsers.first?.colorHex == "#FFB224")
         #expect(restored.fileBrowsers.map(\.id) == [fileBrowser.id])
         #expect(restored.fileBrowsers.first?.workUnitID == unitID)
+        #expect(restored.fileBrowsers.first?.colorHex == "#8E4EC6")
         #expect(restored.fileBrowsers.first?.title == FileBrowserTab.worktreeTitle)
         #expect(restored.fileBrowserSession(fileBrowser.id)?.currentDirectory.path == docs.path)
         #expect(restored.selectedTerminal?.id == terminal.id)

@@ -27,6 +27,8 @@ struct OpenDocument: Identifiable, Equatable {
     /// appear as top-level tabs. Changing it moves the open tab between
     /// groups without reopening the file.
     var workUnitID: WorkUnit.ID?
+    /// An optional sidebar tint the user picked for this tab.
+    var colorHex: String?
     /// The editable working copy, including unsaved changes.
     var markdown: String
     /// The last text written to disk, used to derive the dirty state.
@@ -41,10 +43,12 @@ struct OpenDocument: Identifiable, Equatable {
     init(id: UUID = UUID(), url: URL, markdown: String, html: String,
          savedMarkdown: String? = nil, lastModified: Date? = nil,
          revision: Int = 0, workUnitID: WorkUnit.ID? = nil,
+         colorHex: String? = nil,
          editorMode: DocumentEditorMode = .preview) {
         self.id = id
         self.url = url
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         self.markdown = markdown
         self.savedMarkdown = savedMarkdown ?? markdown
         self.html = html

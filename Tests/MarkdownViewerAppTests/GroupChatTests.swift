@@ -136,6 +136,53 @@ struct GroupChatTests {
         #expect(system?.contains("secret config") == false)
     }
 
+    @Test("a group request lists browser URLs and only those are fetchable")
+    func groupRequestCarriesBrowserURLs() async throws {
+        let fixture = ChatFixture()
+        fixture.recorder.handler = { _ in StreamRecorder.immediate(["ok"]) }
+        let scope = ChatScope.workUnit(id: UUID(), name: "repo")
+        let page = ChatContextBrowserPage(
+            id: UUID(), title: "Pull request", url: "https://example.com/owner/repo/pull/1")
+        let context = ChatContext(browserPages: [page])
+
+        fixture.chat.send("What does the pull request say?", in: scope, context: context)
+        #expect(await waitUntil { !fixture.chat.conversation(for: scope.id).isStreaming })
+
+        let groupRequest = try #require(fixture.recorder.requests.first)
+        #expect(groupRequest.fetchableURLs == [page.url])
+        #expect(groupRequest.system?.contains(page.url) == true)
+        #expect(groupRequest.system?.contains("fetch_url") == true)
+
+        // Even a malformed context cannot give a document chat another nest's
+        // browser URL: no work-unit scope means no fetch tool.
+        let documentScope = ChatScope.document(path: "/docs/note.md", name: "note.md")
+        fixture.chat.send("What does the pull request say?", in: documentScope, context: context)
+        #expect(await waitUntil { !fixture.chat.conversation(for: documentScope.id).isStreaming })
+
+        let documentRequest = try #require(fixture.recorder.requests.last)
+        #expect(documentRequest.fetchableURLs.isEmpty)
+        #expect(documentRequest.system?.contains(page.url) == false)
+    }
+
+    @Test("browser context carries only tabs nested in the group")
+    func browserContextIsScopedToNest() {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let unitID = UUID()
+        let nested = store.openBrowserTab(url: URL(string: "https://example.com/pr")!,
+                                          workUnitID: unitID)
+        store.openBrowserTab(url: URL(string: "https://example.com/top-level")!)
+        store.openBrowserTab(url: URL(string: "https://example.com/other")!,
+                             workUnitID: UUID())
+
+        let pages = store.chatBrowserPages(inWorkUnit: unitID)
+
+        #expect(pages.count == 1)
+        #expect(pages.first?.id == nested.id)
+        #expect(pages.first?.title == nested.title)
+        #expect(pages.first?.url == nested.url.absoluteString)
+    }
+
     @Test("a document scope keeps the path as its conversation key")
     func documentScopeKeepsPathKey() {
         let scope = ChatScope.document(path: "/docs/note.md", name: "note.md")

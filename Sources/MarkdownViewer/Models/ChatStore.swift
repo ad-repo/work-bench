@@ -201,6 +201,14 @@ final class ChatStore: ObservableObject {
         conversation.streamingText = ""
         conversations[conversationID] = conversation
 
+        // A document chat has no nest to borrow browser content from, and the
+        // context toggle turns all attached material off. Either way, no URLs
+        // means no fetch tool is advertised to the model.
+        var fetchableURLs: [String] = []
+        if case .workUnit = scope, settings.includeDocument {
+            fetchableURLs = context.browserPages.map(\.url)
+        }
+
         let request = LLMClient.Request(
             model: settings.resolvedModel,
             baseURL: settings.resolvedBaseURL,
@@ -208,7 +216,8 @@ final class ChatStore: ObservableObject {
             system: systemPrompt(scope: scope, context: context, prompt: prompt),
             turns: LLMClient.coalescing(conversation.messages.map {
                 LLMClient.Turn(role: $0.role.rawValue, content: $0.text)
-            })
+            }),
+            fetchableURLs: fetchableURLs
         )
 
         startStreaming(request, in: conversationID)
@@ -335,8 +344,9 @@ final class ChatStore: ObservableObject {
     }
 
     /// The prompt preamble: how to answer, plus whatever context the scope
-    /// allows. Group chats get every open document in the work unit and an
-    /// on-demand view of worktree files named in the user's message.
+    /// allows. Group chats get every open document and browser tab in the
+    /// work unit, plus on-demand access to worktree files and the listed
+    /// browser URLs. Document chats get only their own document.
     private func systemPrompt(scope: ChatScope, context: ChatContext, prompt: String) -> String {
         let subject: String
         switch scope {
@@ -360,13 +370,35 @@ final class ChatStore: ObservableObject {
             sections.append(Self.contextBlock(name: document.name, text: text))
         }
 
-        if let rootPath = context.worktreeRootPath {
-            sections.append(worktreeContext(rootPath: rootPath, prompt: prompt))
+        // The builder scopes browser pages and the worktree to a work unit.
+        // Guarding the scope here too keeps a malformed context from leaking
+        // another nest's content into a single-document conversation.
+        if case .workUnit = scope {
+            if !context.browserPages.isEmpty {
+                sections.append(Self.browserContextBlock(context.browserPages))
+            }
+            if let rootPath = context.worktreeRootPath {
+                sections.append(worktreeContext(rootPath: rootPath, prompt: prompt))
+            }
         }
 
         guard !sections.isEmpty else { return preamble }
         preamble += "\n\n" + sections.joined(separator: "\n\n")
         return preamble
+    }
+
+    /// Lists the group's browser tabs and the exact URLs the fetch tool will
+    /// accept. The model is told to ask for a page rather than guess at its
+    /// contents, and cannot name a URL that is not in this block.
+    private static func browserContextBlock(_ pages: [ChatContextBrowserPage]) -> String {
+        var block = "Browser tabs open in this group:\n<browser-tabs>\n"
+        for page in pages {
+            block += "- \"\(page.title)\" — \(page.url)\n"
+        }
+        block += "</browser-tabs>\n"
+        block += "Call fetch_url with one exact URL from this list when you need that page's current text. "
+        block += "Do not invent URLs or fetch pages outside this list."
+        return block
     }
 
     private func worktreeContext(rootPath: String, prompt: String) -> String {

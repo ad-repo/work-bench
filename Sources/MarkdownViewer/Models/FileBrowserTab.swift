@@ -15,17 +15,21 @@ struct FileBrowserTab: Identifiable, Equatable {
     /// The work unit whose worktree this browser belongs to, if any; files
     /// opened from the tab are nested under the same unit.
     let workUnitID: WorkUnit.ID?
+    /// An optional sidebar tint the user picked for this tab.
+    var colorHex: String?
     /// The tab label: the root folder's name.
     var title: String
 
     init(id: UUID = UUID(),
          rootURL: URL,
          workUnitID: WorkUnit.ID? = nil,
+         colorHex: String? = nil,
          title: String? = nil) {
         let standardized = rootURL.standardizedFileURL
         self.id = id
         self.rootURL = standardized
         self.workUnitID = workUnitID
+        self.colorHex = colorHex
         if let title {
             self.title = title
         } else if workUnitID != nil {

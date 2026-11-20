@@ -259,6 +259,124 @@ enum SidebarItem: Identifiable {
         case .result(let file): return file.labels
         }
     }
+
+    /// The tint the user chose for this tab or group, if any.
+    var colorHex: String? {
+        switch self {
+        case .open(let document, _): return document.colorHex
+        case .terminal(let terminal): return terminal.colorHex
+        case .browser(let browser): return browser.colorHex
+        case .fileBrowser(let browser): return browser.colorHex
+        case .workUnit(let unit): return unit.colorHex
+        case .groupChat(let unit): return unit.colorHex
+        case .result: return nil
+        }
+    }
+
+    /// The object a Color command tints. Search results are files that are
+    /// not open, so there is no tab yet to color.
+    var colorTarget: SidebarColorTarget? {
+        switch self {
+        case .open(let document, _): return .document(document.id)
+        case .terminal(let terminal): return .terminal(terminal.id)
+        case .browser(let browser): return .browser(browser.id)
+        case .fileBrowser(let browser): return .fileBrowser(browser.id)
+        case .workUnit(let unit), .groupChat(let unit): return .group(unit.id)
+        case .result: return nil
+        }
+    }
+
+    /// Whether this row has an owning object whose color can be changed.
+    var canSetColor: Bool { colorTarget != nil }
+
+    /// The work unit this tab is nested under, if any.
+    var nestedWorkUnitID: WorkUnit.ID? {
+        switch self {
+        case .open(let document, _): return document.workUnitID
+        case .terminal(let terminal): return terminal.workUnitID
+        case .browser(let browser): return browser.workUnitID
+        case .fileBrowser(let browser): return browser.workUnitID
+        case .workUnit, .groupChat, .result: return nil
+        }
+    }
+
+    /// The tint the row actually shows. A group color covers every tab in its
+    /// nest, so a nested tab prefers it over the color on the tab itself.
+    @MainActor
+    func resolvedColorHex(workUnits: WorkUnitStore) -> String? {
+        if let unit = workUnit ?? groupChatUnit { return unit.colorHex }
+        if let id = nestedWorkUnitID, let groupColor = workUnits.unit(id)?.colorHex {
+            return groupColor
+        }
+        return colorHex
+    }
+
+    /// Nested tabs cannot set an individual color while their nest has one;
+    /// the nest owns the color for all of its tabs. Top-level tabs and tabs in
+    /// an uncolored nest remain individually colorable.
+    @MainActor
+    func canEditColor(workUnits: WorkUnitStore) -> Bool {
+        guard canSetColor else { return false }
+        guard let id = nestedWorkUnitID else { return true }
+        return workUnits.unit(id)?.colorHex == nil
+    }
+
+    /// The palette name matching this row's own color, for VoiceOver; custom
+    /// colors report their hex value instead.
+    var colorName: String? {
+        guard let colorHex else { return nil }
+        return SidebarColor.allCases.first { $0.hex == colorHex }?.name ?? colorHex
+    }
+
+    /// Applies one picked color to whichever object this row belongs to.
+    @MainActor
+    func applyColor(_ colorHex: String?,
+                    store: DocumentStore,
+                    workUnits: WorkUnitStore) {
+        switch colorTarget {
+        case .document(let id): store.setDocumentColor(colorHex, for: id)
+        case .terminal(let id): store.setTerminalColor(colorHex, for: id)
+        case .browser(let id): store.setBrowserColor(colorHex, for: id)
+        case .fileBrowser(let id): store.setFileBrowserColor(colorHex, for: id)
+        case .group(let id): workUnits.setColor(colorHex, for: id)
+        case nil: break
+        }
+    }
+}
+
+/// The object a sidebar row's tint belongs to. One case per tab kind, plus
+/// the group that both its work-unit row and Discuss row tint.
+enum SidebarColorTarget: Equatable {
+    case document(OpenDocument.ID)
+    case terminal(TerminalTab.ID)
+    case browser(BrowserTab.ID)
+    case fileBrowser(FileBrowserTab.ID)
+    case group(WorkUnit.ID)
+}
+
+/// The fixed palette a sidebar tab or group can be tinted with. The colors
+/// mirror the label palette so the sidebar has one visual vocabulary.
+enum SidebarColor: String, CaseIterable, Identifiable {
+    case red, orange, amber, green, teal, blue, indigo, purple, magenta, pink
+
+    var id: String { rawValue }
+
+    var name: String { rawValue.capitalized }
+
+    var hex: String {
+        switch self {
+        case .red: return "#E5484D"
+        case .orange: return "#F76808"
+        case .amber: return "#FFB224"
+        case .green: return "#46A758"
+        case .teal: return "#12A594"
+        case .blue: return "#0091FF"
+        case .indigo: return "#3E63DD"
+        case .purple: return "#8E4EC6"
+        case .magenta: return "#D6409F"
+        case .pink: return "#E93D82"
+        }
+    }
 }
 
 /// The left sidebar: open tabs, review work units with their nested
@@ -511,6 +629,16 @@ struct TabSidebarView: View {
                 .disabled(store.documents.isEmpty)
                 .help("Save the files in the tab list as a named view")
                 Spacer(minLength: 0)
+                if store.canRestorePreviousView {
+                    Button {
+                        store.requestRestorePreviousView()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Restore the tabs from before the last view switch")
+                    .accessibilityLabel("Restore previous view")
+                }
                 savedViewsMenu
             }
         }
@@ -762,7 +890,7 @@ private struct WorkUnitRowLabel: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: iconName)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(unit.colorHex.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(unit.title)
                     .lineLimit(1)
@@ -777,6 +905,7 @@ private struct WorkUnitRowLabel: View {
                 }
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: .workUnit(unit))
             if unit.hasWorktree {
                 Button {
                     store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
@@ -809,7 +938,12 @@ private struct WorkUnitRowLabel: View {
         .padding(.vertical, 2)
         .background(
             RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(Color.accentColor, lineWidth: isDropTarget.wrappedValue ? 2 : 0)
+                .fill(unit.colorHex.map { HexColor.color($0).opacity(0.16) } ?? Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(Color.accentColor,
+                                      lineWidth: isDropTarget.wrappedValue ? 2 : 0)
+                )
         )
     }
 
@@ -831,8 +965,25 @@ private struct WorkUnitRowLabel: View {
 /// A single sidebar row with its label buttons and per-tab actions.
 private struct SidebarRow: View {
     @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
     let item: SidebarItem
     let onFilterLabel: (String) -> Void
+
+    /// The color the row paints itself with, including a nest's color for a
+    /// nested tab.
+    private var displayColor: String? {
+        item.resolvedColorHex(workUnits: workUnits)
+    }
+
+    /// A soft wash behind the row content, so the tab itself changes color
+    /// rather than only its small color control.
+    @ViewBuilder
+    private var rowTint: some View {
+        if let displayColor {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(HexColor.color(displayColor).opacity(0.16))
+        }
+    }
 
     var body: some View {
         if let terminal = item.terminal {
@@ -857,7 +1008,7 @@ private struct SidebarRow: View {
     private func terminalRow(_ terminal: TerminalTab) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "terminal")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(terminal.title)
                     .lineLimit(1)
@@ -869,6 +1020,7 @@ private struct SidebarRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: .terminal(terminal))
             Button {
                 store.requestCloseTerminal(terminal.id)
             } label: {
@@ -883,6 +1035,7 @@ private struct SidebarRow: View {
             .accessibilityLabel(closeLabel(for: terminal))
         }
         .padding(.vertical, 2)
+        .background(rowTint)
     }
 
     /// Close buttons need names unique per terminal: titles are not unique
@@ -899,7 +1052,7 @@ private struct SidebarRow: View {
     private func browserRow(_ browser: BrowserTab) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "safari")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(browser.title)
                     .lineLimit(1)
@@ -911,6 +1064,7 @@ private struct SidebarRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: .browser(browser))
             Button {
                 store.closeBrowser(browser.id)
             } label: {
@@ -925,6 +1079,7 @@ private struct SidebarRow: View {
             .accessibilityLabel(closeLabel(for: browser))
         }
         .padding(.vertical, 2)
+        .background(rowTint)
     }
 
     /// Close buttons need names unique per browser tab, mirroring the
@@ -942,7 +1097,7 @@ private struct SidebarRow: View {
     private func fileBrowserRow(_ browser: FileBrowserTab) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "folder")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(browser.title)
                     .lineLimit(1)
@@ -954,6 +1109,7 @@ private struct SidebarRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: .fileBrowser(browser))
             Button {
                 store.closeFileBrowser(browser.id)
             } label: {
@@ -968,6 +1124,7 @@ private struct SidebarRow: View {
             .accessibilityLabel(closeLabel(for: browser))
         }
         .padding(.vertical, 2)
+        .background(rowTint)
     }
 
     /// The nested Discuss row for one work unit. It is a conversation, not a
@@ -977,7 +1134,7 @@ private struct SidebarRow: View {
         let documentCount = store.documents(inWorkUnit: unit.id).count
         return HStack(spacing: 8) {
             Image(systemName: "bubble.left.and.text.bubble.right")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Discuss")
                     .lineLimit(1)
@@ -988,8 +1145,10 @@ private struct SidebarRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: .groupChat(unit))
         }
         .padding(.vertical, 2)
+        .background(rowTint)
         .accessibilityLabel("Discuss \(unit.title) group")
     }
 
@@ -1008,7 +1167,7 @@ private struct SidebarRow: View {
     private var tabRow: some View {
         HStack(spacing: 8) {
             Image(systemName: item.document != nil ? "doc.text" : "doc.text.magnifyingglass")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(item.title)
@@ -1031,6 +1190,7 @@ private struct SidebarRow: View {
                 }
             }
             Spacer(minLength: 4)
+            SidebarColorButton(item: item)
             if let document = item.document {
                 Button {
                     store.refresh(document.id)
@@ -1071,7 +1231,109 @@ private struct SidebarRow: View {
             .help("Labels")
         }
         .padding(.vertical, 2)
+        .background(rowTint)
         .draggable(URL(fileURLWithPath: item.path))
+    }
+}
+
+/// The small circular control that opens a row's palette. The row itself
+/// carries the color, so the circle stays neutral; it is hidden for tabs
+/// whose nest already owns the color, and for search results, which have no
+/// tab to color.
+private struct SidebarColorButton: View {
+    @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
+    let item: SidebarItem
+
+    @State private var isPickerPresented = false
+
+    var body: some View {
+        if item.canEditColor(workUnits: workUnits) {
+            Button {
+                isPickerPresented = true
+            } label: {
+                Circle()
+                    .strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1)
+                    .frame(width: 12, height: 12)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Color for \(item.title)")
+            .accessibilityLabel("Color for \(item.title), \(item.path)")
+            .accessibilityValue(item.colorName ?? "Default")
+            .accessibilityIdentifier("sidebar-color-\(item.id)")
+            .popover(isPresented: $isPickerPresented, arrowEdge: .bottom) {
+                SidebarColorPicker(item: item)
+            }
+        }
+    }
+}
+
+/// The palette behind a row's color button: the shared swatches, the system
+/// color picker for anything else, and a way back to no color.
+private struct SidebarColorPicker: View {
+    @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
+    @Environment(\.dismiss) private var dismiss
+    let item: SidebarItem
+
+    private let columns = Array(repeating: GridItem(.fixed(22), spacing: 8), count: 5)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(SidebarColor.allCases) { color in
+                    Button {
+                        apply(color.hex)
+                    } label: {
+                        Circle()
+                            .fill(HexColor.color(color.hex))
+                            .overlay {
+                                if item.colorHex == color.hex {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(HexColor.contrastText(color.hex))
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 22, height: 22)
+                    .help(color.name)
+                    .accessibilityLabel(color.name)
+                    .accessibilityAddTraits(item.colorHex == color.hex ? .isSelected : [])
+                }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                ColorPicker("Custom Color", selection: customColor, supportsOpacity: false)
+                    .labelsHidden()
+                    .accessibilityLabel("Custom color for \(item.title)")
+                Text("Custom")
+                    .font(.caption)
+                Spacer(minLength: 0)
+                Button("No Color") { apply(nil) }
+                    .disabled(item.colorHex == nil)
+            }
+        }
+        .padding(12)
+        .frame(width: 166)
+    }
+
+    /// The system picker needs a concrete color; an uncolored row starts it
+    /// at gray so the well is visible, and the first pick becomes the tint.
+    private var customColor: Binding<Color> {
+        Binding(
+            get: { item.colorHex.map(HexColor.color) ?? .gray },
+            set: { newColor in
+                guard let hex = HexColor.hex(from: newColor) else { return }
+                apply(hex)
+            }
+        )
+    }
+
+    private func apply(_ colorHex: String?) {
+        item.applyColor(colorHex, store: store, workUnits: workUnits)
     }
 }
 
@@ -1158,13 +1420,12 @@ private struct SidebarContextMenu: View {
     @ViewBuilder
     private var tabMenu: some View {
         Button("Open") { open() }
+        Divider()
         if let browser = item.browser {
             // A browser tab's row is an address, not a file path, so the
             // Finder and label actions do not apply to it.
-            Divider()
             Button("Close Browser") { store.closeBrowser(browser.id) }
         } else if let browser = item.fileBrowser {
-            Divider()
             Button("Reveal Root in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([browser.rootURL])
             }
@@ -1177,7 +1438,6 @@ private struct SidebarContextMenu: View {
             if item.terminal == nil {
                 Menu("Labels") { LabelMenuItems(path: item.path) }
             }
-            Divider()
             if let document = item.document {
                 Button("Save") {
                     do {
