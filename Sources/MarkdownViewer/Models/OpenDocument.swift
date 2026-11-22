@@ -29,6 +29,9 @@ struct OpenDocument: Identifiable, Equatable {
     var workUnitID: WorkUnit.ID?
     /// An optional sidebar tint the user picked for this tab.
     var colorHex: String?
+    /// The name the user gave this tab, if any; the file-derived name is
+    /// shown when it is nil. Renaming the tab never touches the file.
+    var customTitle: String?
     /// The editable working copy, including unsaved changes.
     var markdown: String
     /// The last text written to disk, used to derive the dirty state.
@@ -43,12 +46,13 @@ struct OpenDocument: Identifiable, Equatable {
     init(id: UUID = UUID(), url: URL, markdown: String, html: String,
          savedMarkdown: String? = nil, lastModified: Date? = nil,
          revision: Int = 0, workUnitID: WorkUnit.ID? = nil,
-         colorHex: String? = nil,
+         colorHex: String? = nil, customTitle: String? = nil,
          editorMode: DocumentEditorMode = .preview) {
         self.id = id
         self.url = url
         self.workUnitID = workUnitID
         self.colorHex = colorHex
+        self.customTitle = customTitle
         self.markdown = markdown
         self.savedMarkdown = savedMarkdown ?? markdown
         self.html = html
@@ -60,9 +64,10 @@ struct OpenDocument: Identifiable, Equatable {
     /// Whether the working copy differs from the file on disk.
     var isDirty: Bool { markdown != savedMarkdown }
 
-    /// The file name without extension, used as the tab label.
+    /// The tab label: the user's chosen name, or the file name without its
+    /// extension.
     var title: String {
-        url.deletingPathExtension().lastPathComponent
+        customTitle ?? url.deletingPathExtension().lastPathComponent
     }
 
     /// The file name including extension.

@@ -14,6 +14,9 @@ struct SavedView: Identifiable, Codable, Equatable {
     /// The sidebar color each path carries, aligned with `paths`; nil entries
     /// and a nil array mean uncolored tabs, including older snapshots.
     var colors: [String?]?
+    /// The custom display name each path carries, aligned with `paths`; nil
+    /// entries and a nil array mean each tab shows its file-derived name.
+    var titles: [String?]?
     var selectedPath: String?
     /// Optional so views saved before pane snapshots existed still decode;
     /// nil means the view records only its documents.
@@ -24,6 +27,7 @@ struct SavedView: Identifiable, Codable, Equatable {
 
     init(id: UUID = UUID(), name: String, paths: [String],
          workUnitIDs: [String?]? = nil, colors: [String?]? = nil,
+         titles: [String?]? = nil,
          selectedPath: String? = nil,
          terminals: [SavedTerminal]? = nil,
          webBrowsers: [SavedWebBrowser]? = nil,
@@ -34,6 +38,7 @@ struct SavedView: Identifiable, Codable, Equatable {
         self.paths = paths
         self.workUnitIDs = workUnitIDs
         self.colors = colors
+        self.titles = titles
         self.selectedPath = selectedPath
         self.terminals = terminals
         self.webBrowsers = webBrowsers
@@ -85,6 +90,7 @@ final class SavedViewStore: ObservableObject {
              paths: view.paths,
              workUnitIDs: view.workUnitIDs,
              colors: view.colors,
+             titles: view.titles,
              selectedPath: view.selectedPath,
              terminals: view.terminals,
              webBrowsers: view.webBrowsers,
@@ -97,7 +103,8 @@ final class SavedViewStore: ObservableObject {
     /// holding only terminal, browser or file-browser tabs is still valid.
     @discardableResult
     func save(name: String, paths: [String], workUnitIDs: [String?]? = nil,
-              colors: [String?]? = nil, selectedPath: String?,
+              colors: [String?]? = nil, titles: [String?]? = nil,
+              selectedPath: String?,
               terminals: [SavedTerminal]? = nil,
               webBrowsers: [SavedWebBrowser]? = nil,
               fileBrowsers: [SavedFileBrowser]? = nil,
@@ -109,6 +116,7 @@ final class SavedViewStore: ObservableObject {
         else { return nil }
         let view = SavedView(name: trimmed, paths: paths,
                              workUnitIDs: workUnitIDs, colors: colors,
+                             titles: titles,
                              selectedPath: selectedPath,
                              terminals: terminals, webBrowsers: webBrowsers,
                              fileBrowsers: fileBrowsers, selection: selection)

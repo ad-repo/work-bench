@@ -75,7 +75,7 @@ private struct TerminalPaneContent: View {
             Image(systemName: "terminal")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.title)
+                Text(terminal.title)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)

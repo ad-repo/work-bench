@@ -14,24 +14,32 @@ struct TerminalTab: Identifiable, Equatable {
     let workUnitID: WorkUnit.ID?
     /// An optional sidebar tint the user picked for this tab.
     var colorHex: String?
-    /// The tab label: the title the running program reports, or the
-    /// directory name until then. A worktree console keeps its role label
-    /// instead of taking the shell's directory-based title.
-    var title: String
+    /// The name the user gave this tab, if any; the shell's reported title is
+    /// shown when it is nil.
+    var customTitle: String?
+    /// The title the running program reports. It keeps updating while a
+    /// custom name is set, so clearing the name shows the current title.
+    var reportedTitle: String
     /// Whether the shell's title reports should be ignored for this tab.
     let usesFixedTitle: Bool
+
+    /// The tab label: the user's chosen name, or the reported title. A
+    /// worktree console keeps its role label until renamed.
+    var title: String { customTitle ?? reportedTitle }
 
     init(id: UUID = UUID(),
          workingDirectory: URL,
          workUnitID: WorkUnit.ID? = nil,
          colorHex: String? = nil,
+         customTitle: String? = nil,
          title: String? = nil,
          usesFixedTitle: Bool = false) {
         self.id = id
         self.workingDirectory = workingDirectory
         self.workUnitID = workUnitID
         self.colorHex = colorHex
-        self.title = title ?? workingDirectory.lastPathComponent
+        self.customTitle = customTitle
+        self.reportedTitle = title ?? workingDirectory.lastPathComponent
         self.usesFixedTitle = usesFixedTitle
     }
 }

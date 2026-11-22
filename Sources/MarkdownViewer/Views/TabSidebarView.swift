@@ -1,5 +1,6 @@
 import AppKit
 import MarkdownViewerKit
+import Observation
 import SwiftUI
 
 /// How the sidebar list is ordered.
@@ -289,6 +290,16 @@ enum SidebarItem: Identifiable {
     /// Whether this row has an owning object whose color can be changed.
     var canSetColor: Bool { colorTarget != nil }
 
+    /// Whether this row names something the user can rename. The Discuss row
+    /// is a fixed role label for its group, and a search result has no tab
+    /// yet, so neither carries a Rename command.
+    var canRename: Bool {
+        switch self {
+        case .open, .terminal, .browser, .fileBrowser, .workUnit: return true
+        case .groupChat, .result: return false
+        }
+    }
+
     /// The work unit this tab is nested under, if any.
     var nestedWorkUnitID: WorkUnit.ID? {
         switch self {
@@ -340,6 +351,23 @@ enum SidebarItem: Identifiable {
         case .fileBrowser(let id): store.setFileBrowserColor(colorHex, for: id)
         case .group(let id): workUnits.setColor(colorHex, for: id)
         case nil: break
+        }
+    }
+
+    /// Renames whichever object this row belongs to. Blank input clears a
+    /// tab's custom name; a group keeps its title because it has no derived
+    /// name to fall back to.
+    @MainActor
+    func applyTitle(_ title: String,
+                    store: DocumentStore,
+                    workUnits: WorkUnitStore) {
+        switch self {
+        case .open(let document, _): store.renameDocument(document.id, to: title)
+        case .terminal(let terminal): store.renameTerminal(terminal.id, to: title)
+        case .browser(let browser): store.renameBrowser(browser.id, to: title)
+        case .fileBrowser(let browser): store.renameFileBrowser(browser.id, to: title)
+        case .workUnit(let unit): workUnits.rename(unit.id, to: title)
+        case .groupChat, .result: break
         }
     }
 }
@@ -403,6 +431,9 @@ struct TabSidebarView: View {
     @State private var isNewGroupPresented = false
     /// The group a dragged file is hovering over, for visible drop feedback.
     @State private var dropTargetUnitID: WorkUnit.ID?
+    /// Which row's title is being edited inline, shared by the double-click
+    /// gesture and the Rename menu item so both use the same editor.
+    @State private var renaming = SidebarTitleRenaming()
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
     private var isSearching: Bool { !trimmedQuery.isEmpty || activeLabelID != nil }
@@ -508,9 +539,13 @@ struct TabSidebarView: View {
             if isSearching {
                 Section(sectionTitle) {
                     ForEach(items) { item in
-                        SidebarRow(item: item, onFilterLabel: filterByLabel)
+                        SidebarRow(item: item,
+                                   renaming: renaming,
+                                   onFilterLabel: filterByLabel)
                             .tag(item.id)
-                            .contextMenu { SidebarContextMenu(item: item) }
+                            .contextMenu {
+                                SidebarContextMenu(item: item, renaming: renaming)
+                            }
                     }
                 }
             } else {
@@ -522,9 +557,13 @@ struct TabSidebarView: View {
                         workUnitRow(unit)
                     }
                     ForEach(openItems) { item in
-                        SidebarRow(item: item, onFilterLabel: filterByLabel)
+                        SidebarRow(item: item,
+                                   renaming: renaming,
+                                   onFilterLabel: filterByLabel)
                             .tag(item.id)
-                            .contextMenu { SidebarContextMenu(item: item) }
+                            .contextMenu {
+                                SidebarContextMenu(item: item, renaming: renaming)
+                            }
                     }
                 }
                 if !workUnits.archivedUnits.isEmpty {
@@ -548,33 +587,59 @@ struct TabSidebarView: View {
             set: { dropTargetUnitID = $0 ? unit.id : nil }
         )
         return DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
-            SidebarRow(item: .groupChat(unit), onFilterLabel: filterByLabel)
+            SidebarRow(item: .groupChat(unit),
+                       renaming: renaming,
+                       onFilterLabel: filterByLabel)
                 .tag(SidebarItem.groupChatRowID(for: unit.id))
             ForEach(store.documents(inWorkUnit: unit.id)) { document in
-                SidebarRow(item: documentItem(document), onFilterLabel: filterByLabel)
+                SidebarRow(item: documentItem(document),
+                           renaming: renaming,
+                           onFilterLabel: filterByLabel)
                     .tag(document.url.path)
-                    .contextMenu { SidebarContextMenu(item: documentItem(document)) }
+                    .contextMenu {
+                        SidebarContextMenu(item: documentItem(document),
+                                           renaming: renaming)
+                    }
             }
             ForEach(store.terminals(inWorkUnit: unit.id)) { terminal in
-                SidebarRow(item: .terminal(terminal), onFilterLabel: filterByLabel)
+                SidebarRow(item: .terminal(terminal),
+                           renaming: renaming,
+                           onFilterLabel: filterByLabel)
                     .tag(SidebarItem.terminalRowID(for: terminal.id))
-                    .contextMenu { SidebarContextMenu(item: .terminal(terminal)) }
+                    .contextMenu {
+                        SidebarContextMenu(item: .terminal(terminal),
+                                           renaming: renaming)
+                    }
             }
             ForEach(store.browsers(inWorkUnit: unit.id)) { browser in
-                SidebarRow(item: .browser(browser), onFilterLabel: filterByLabel)
+                SidebarRow(item: .browser(browser),
+                           renaming: renaming,
+                           onFilterLabel: filterByLabel)
                     .tag(SidebarItem.browserRowID(for: browser.id))
-                    .contextMenu { SidebarContextMenu(item: .browser(browser)) }
+                    .contextMenu {
+                        SidebarContextMenu(item: .browser(browser),
+                                           renaming: renaming)
+                    }
             }
             ForEach(store.fileBrowsers(inWorkUnit: unit.id)) { browser in
-                SidebarRow(item: .fileBrowser(browser), onFilterLabel: filterByLabel)
+                SidebarRow(item: .fileBrowser(browser),
+                           renaming: renaming,
+                           onFilterLabel: filterByLabel)
                     .tag(SidebarItem.fileBrowserRowID(for: browser.id))
-                    .contextMenu { SidebarContextMenu(item: .fileBrowser(browser)) }
+                    .contextMenu {
+                        SidebarContextMenu(item: .fileBrowser(browser),
+                                           renaming: renaming)
+                    }
             }
         } label: {
-            WorkUnitRowLabel(unit: unit, isDropTarget: dropTarget)
+            WorkUnitRowLabel(unit: unit,
+                             renaming: renaming,
+                             isDropTarget: dropTarget)
         }
         .tag(SidebarItem.workUnitRowID(for: unit.id))
-        .contextMenu { SidebarContextMenu(item: .workUnit(unit)) }
+        .contextMenu {
+            SidebarContextMenu(item: .workUnit(unit), renaming: renaming)
+        }
         .onDrop(of: [.fileURL], isTargeted: dropTarget) { providers in
             store.moveDroppedFiles(providers, to: unit.id)
         }
@@ -874,13 +939,83 @@ struct TabSidebarView: View {
     }
 }
 
+/// Which sidebar row's title is being edited inline. The row draws the text
+/// field and the context menu opens the same editor, so both entry points
+/// share one draft and one commit path.
+@Observable
+final class SidebarTitleRenaming {
+    /// The row identity whose title is being edited, or nil when idle.
+    var rowID: String?
+    /// The text field's working copy; nothing is committed until Return or
+    /// the field loses focus.
+    var draft = ""
+
+    /// Starts editing one row, seeded with its current title.
+    func begin(_ rowID: String, title: String) {
+        self.rowID = rowID
+        draft = title
+    }
+
+    /// Closes the editor, discarding the draft.
+    func cancel() {
+        rowID = nil
+        draft = ""
+    }
+}
+
+/// A row title that becomes an inline text field on double-click. Return and
+/// clicking away commit the draft; Escape restores the old title.
+private struct EditableSidebarTitle: View {
+    @Bindable var renaming: SidebarTitleRenaming
+    let rowID: String
+    let title: String
+    let commit: (String) -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        if renaming.rowID == rowID {
+            TextField("Name", text: $renaming.draft)
+                .textFieldStyle(.plain)
+                .focused($isFocused)
+                .onAppear { isFocused = true }
+                .onSubmit { finish() }
+                .onExitCommand { renaming.cancel() }
+                .onChange(of: isFocused) { _, focused in
+                    if !focused { finish() }
+                }
+                .accessibilityLabel("Name for \(title)")
+                .accessibilityIdentifier("sidebar-title-field-\(rowID)")
+        } else {
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .onTapGesture(count: 2) {
+                    renaming.begin(rowID, title: title)
+                }
+                .help("Double-click to rename")
+                .accessibilityLabel(title)
+                .accessibilityHint("Double-click to rename")
+        }
+    }
+
+    /// Commits once, even though submitting also drops focus.
+    private func finish() {
+        guard renaming.rowID == rowID else { return }
+        commit(renaming.draft)
+        renaming.cancel()
+    }
+}
+
 /// The label of a group row: icon, title, a caption, its label pills, and the
 /// action appropriate for its kind — a new terminal for worktrees, a Labels
 /// menu for empty groups.
 private struct WorkUnitRowLabel: View {
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var labels: LabelStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
     let unit: WorkUnit
+    let renaming: SidebarTitleRenaming
     var isDropTarget: Binding<Bool> = .constant(false)
 
     private var labelNames: [String] {
@@ -892,9 +1027,11 @@ private struct WorkUnitRowLabel: View {
             Image(systemName: iconName)
                 .foregroundStyle(unit.colorHex.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(unit.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                EditableSidebarTitle(
+                    renaming: renaming,
+                    rowID: SidebarItem.workUnit(unit).id,
+                    title: unit.title,
+                    commit: { workUnits.rename(unit.id, to: $0) })
                 Text(caption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -967,12 +1104,18 @@ private struct SidebarRow: View {
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var workUnits: WorkUnitStore
     let item: SidebarItem
+    let renaming: SidebarTitleRenaming
     let onFilterLabel: (String) -> Void
 
     /// The color the row paints itself with, including a nest's color for a
     /// nested tab.
     private var displayColor: String? {
         item.resolvedColorHex(workUnits: workUnits)
+    }
+
+    /// Commits an inline rename to the row's owning tab or group.
+    private func rename(_ title: String) {
+        item.applyTitle(title, store: store, workUnits: workUnits)
     }
 
     /// A soft wash behind the row content, so the tab itself changes color
@@ -997,7 +1140,7 @@ private struct SidebarRow: View {
         } else if let unit = item.workUnit {
             // The search-mode rendering; the tree nests work units through
             // `TabSidebarView.workUnitRow(_:)` instead.
-            WorkUnitRowLabel(unit: unit)
+            WorkUnitRowLabel(unit: unit, renaming: renaming)
         } else {
             tabRow
         }
@@ -1010,9 +1153,11 @@ private struct SidebarRow: View {
             Image(systemName: "terminal")
                 .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(terminal.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                EditableSidebarTitle(
+                    renaming: renaming,
+                    rowID: item.id,
+                    title: terminal.title,
+                    commit: { rename($0) })
                 Text(terminal.workingDirectory.path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1054,9 +1199,11 @@ private struct SidebarRow: View {
             Image(systemName: "safari")
                 .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(browser.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                EditableSidebarTitle(
+                    renaming: renaming,
+                    rowID: item.id,
+                    title: browser.title,
+                    commit: { rename($0) })
                 Text(browser.url.absoluteString)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1099,9 +1246,11 @@ private struct SidebarRow: View {
             Image(systemName: "folder")
                 .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(browser.title)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                EditableSidebarTitle(
+                    renaming: renaming,
+                    rowID: item.id,
+                    title: browser.title,
+                    commit: { rename($0) })
                 Text(browser.rootURL.path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -1170,9 +1319,17 @@ private struct SidebarRow: View {
                 .foregroundStyle(displayColor.map(HexColor.color) ?? Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text(item.title)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    if item.canRename {
+                        EditableSidebarTitle(
+                            renaming: renaming,
+                            rowID: item.id,
+                            title: item.title,
+                            commit: { rename($0) })
+                    } else {
+                        Text(item.title)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     if let document = item.document, document.isDirty {
                         Image(systemName: "circle.fill")
                             .font(.system(size: 7))
@@ -1342,12 +1499,21 @@ private struct SidebarContextMenu: View {
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var workUnits: WorkUnitStore
     let item: SidebarItem
+    let renaming: SidebarTitleRenaming
 
     var body: some View {
-        if let unit = item.workUnit {
-            nestMenu(unit)
-        } else {
-            tabMenu
+        Group {
+            if item.canRename {
+                Button("Rename…") {
+                    renaming.begin(item.id, title: item.title)
+                }
+                Divider()
+            }
+            if let unit = item.workUnit {
+                nestMenu(unit)
+            } else {
+                tabMenu
+            }
         }
     }
 
@@ -1397,8 +1563,6 @@ private struct SidebarContextMenu: View {
         Divider()
         Menu("Labels") { GroupLabelMenuItems(unit: unit) }
         if actions.showsGroupManagement {
-            Button("Rename Group…") { promptForRename(unit) }
-            Divider()
             Button("Delete Group…", role: .destructive) { confirmDelete(unit) }
         }
         if actions.showsArchive {
@@ -1486,20 +1650,6 @@ private struct SidebarContextMenu: View {
         } else {
             store.open(url: URL(fileURLWithPath: item.path))
         }
-    }
-
-    private func promptForRename(_ unit: WorkUnit) {
-        let alert = NSAlert()
-        alert.messageText = "Rename Group"
-        alert.informativeText = "Enter a new name for this group."
-        alert.addButton(withTitle: "Rename")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
-        field.stringValue = unit.title
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        workUnits.rename(unit.id, to: field.stringValue)
     }
 
     private func confirmDelete(_ unit: WorkUnit) {

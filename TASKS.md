@@ -481,3 +481,32 @@
 - [x] Ignore URL fragments when matching a tool-call URL to the allowlist
 - [x] Keep reply text streaming incrementally while tool-call fragments accumulate
 - [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Editable Tab and Group Titles
+
+- [x] Add a custom display title to documents, terminals, web browsers and
+      file browsers, falling back to the derived name when unset
+- [x] Add store actions to rename each tab kind; blank input clears the tab
+      back to its derived name, while a group rename ignores blank input
+- [x] Keep shell- and page-reported titles updating underneath a custom tab
+      name so clearing the name shows the latest reported title
+- [x] Add a shared inline title editor to the sidebar: double-click a title,
+      Return commits, Escape cancels, clicking away commits
+- [x] Replace the group-only Rename alert with a **Rename…** context-menu item
+      that opens the same inline editor on every renameable row
+- [x] Persist custom titles through saved views, session restore and pane
+      snapshots, with legacy snapshots still decoding
+- [x] Tests: rename/clear on every kind, reported-title updates, routing,
+      persistence, and legacy decoding
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 224 tests in 24 suites pass.
+- Manual: double-click any document, terminal, browser, file-browser or group
+  title, type a name and press Return; Escape leaves the old name. A renamed
+  terminal keeps its name as the shell reports new titles, and clearing the
+  name restores the reported title. Names survive a relaunch as well as a
+  saved-view round trip.

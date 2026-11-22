@@ -138,7 +138,7 @@ final class DocumentStore: ObservableObject {
         // seam into every session it creates — a parameter default cannot
         // reference another parameter.
         self.browserSessionFactory = browserSessionFactory ?? { [openExternalURL] browser, onTitleChange in
-            BrowserSession(url: browser.url, initialTitle: browser.title,
+            BrowserSession(url: browser.url, initialTitle: browser.reportedTitle,
                            onTitleChange: onTitleChange, openExternalURL: openExternalURL)
         }
         self.labels = labels
@@ -465,12 +465,14 @@ final class DocumentStore: ObservableObject {
         terminals.filter { $0.workUnitID == id }
     }
 
-    /// Updates a terminal tab's title as the running program reports it.
+    /// Updates a terminal tab's title as the running program reports it. The
+    /// reported title refreshes even while the user has renamed the tab, so
+    /// clearing the custom name reveals the current title.
     func updateTerminalTitle(_ id: TerminalTab.ID, title: String) {
         guard let index = terminals.firstIndex(where: { $0.id == id }),
               !terminals[index].usesFixedTitle,
-              !title.isEmpty, terminals[index].title != title else { return }
-        terminals[index].title = title
+              !title.isEmpty, terminals[index].reportedTitle != title else { return }
+        terminals[index].reportedTitle = title
     }
 
     // MARK: - Browser tabs
@@ -547,7 +549,7 @@ final class DocumentStore: ObservableObject {
             let session = browserSessions[browser.id]
             return ChatContextBrowserPage(
                 id: browser.id,
-                title: session?.title ?? browser.title,
+                title: session?.title ?? browser.reportedTitle,
                 url: session?.url.absoluteString ?? browser.url.absoluteString)
         }
     }
@@ -566,11 +568,13 @@ final class DocumentStore: ObservableObject {
         return session
     }
 
-    /// Updates a browser tab's title as its page reports it.
+    /// Updates a browser tab's title as its page reports it. The reported
+    /// title refreshes even while the user has renamed the tab, so clearing
+    /// the custom name reveals the current page title.
     func updateBrowserTitle(_ id: BrowserTab.ID, title: String) {
         guard let index = browsers.firstIndex(where: { $0.id == id }),
-              !title.isEmpty, browsers[index].title != title else { return }
-        browsers[index].title = title
+              !title.isEmpty, browsers[index].reportedTitle != title else { return }
+        browsers[index].reportedTitle = title
     }
 
     // MARK: - File-browser tabs
@@ -687,6 +691,50 @@ final class DocumentStore: ObservableObject {
         fileBrowsers[index].colorHex = colorHex
     }
 
+    // MARK: - Tab titles
+
+    /// Renames one document tab. This is a display name only — the file on
+    /// disk keeps its name. Blank input restores the file-derived name.
+    func renameDocument(_ id: OpenDocument.ID, to title: String) {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        let customTitle = Self.normalizedTitle(title)
+        guard documents[index].customTitle != customTitle else { return }
+        documents[index].customTitle = customTitle
+    }
+
+    /// Renames one terminal tab. Blank input restores the shell-reported
+    /// title.
+    func renameTerminal(_ id: TerminalTab.ID, to title: String) {
+        guard let index = terminals.firstIndex(where: { $0.id == id }) else { return }
+        let customTitle = Self.normalizedTitle(title)
+        guard terminals[index].customTitle != customTitle else { return }
+        terminals[index].customTitle = customTitle
+    }
+
+    /// Renames one web-browser tab. Blank input restores the page-reported
+    /// title.
+    func renameBrowser(_ id: BrowserTab.ID, to title: String) {
+        guard let index = browsers.firstIndex(where: { $0.id == id }) else { return }
+        let customTitle = Self.normalizedTitle(title)
+        guard browsers[index].customTitle != customTitle else { return }
+        browsers[index].customTitle = customTitle
+    }
+
+    /// Renames one file-browser tab. Blank input restores the folder-derived
+    /// label.
+    func renameFileBrowser(_ id: FileBrowserTab.ID, to title: String) {
+        guard let index = fileBrowsers.firstIndex(where: { $0.id == id }) else { return }
+        let customTitle = Self.normalizedTitle(title)
+        guard fileBrowsers[index].customTitle != customTitle else { return }
+        fileBrowsers[index].customTitle = customTitle
+    }
+
+    /// Trims a typed name and treats blank input as "no custom name".
+    private static func normalizedTitle(_ title: String) -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     // MARK: - Opening
 
     /// Shows the file-open panel and opens the chosen files, nesting them
@@ -703,7 +751,10 @@ final class DocumentStore: ObservableObject {
         }
     }
 
-    func open(urls: [URL], workUnitID: WorkUnit.ID? = nil, colorHex: String? = nil) {
+    func open(urls: [URL],
+              workUnitID: WorkUnit.ID? = nil,
+              colorHex: String? = nil,
+              customTitle: String? = nil) {
         for url in urls {
             let standardized = url.standardizedFileURL
 
@@ -724,6 +775,9 @@ final class DocumentStore: ObservableObject {
                 if let colorHex, documents[index].colorHex != colorHex {
                     documents[index].colorHex = colorHex
                 }
+                if let customTitle, documents[index].customTitle != customTitle {
+                    documents[index].customTitle = customTitle
+                }
                 selectDocument(documents[index].id)
                 reload(documents[index].id)
                 labels.register(path: standardized.path)
@@ -731,7 +785,8 @@ final class DocumentStore: ObservableObject {
             }
             guard let document = makeDocument(for: standardized,
                                               workUnitID: workUnitID,
-                                              colorHex: colorHex) else { continue }
+                                              colorHex: colorHex,
+                                              customTitle: customTitle) else { continue }
             documents.append(document)
             selectDocument(document.id)
             startWatching(document)
@@ -739,13 +794,20 @@ final class DocumentStore: ObservableObject {
         }
     }
 
-    func open(url: URL, workUnitID: WorkUnit.ID? = nil, colorHex: String? = nil) {
-        open(urls: [url], workUnitID: workUnitID, colorHex: colorHex)
+    func open(url: URL,
+              workUnitID: WorkUnit.ID? = nil,
+              colorHex: String? = nil,
+              customTitle: String? = nil) {
+        open(urls: [url],
+             workUnitID: workUnitID,
+             colorHex: colorHex,
+             customTitle: customTitle)
     }
 
     private func makeDocument(for url: URL,
                               workUnitID: WorkUnit.ID? = nil,
-                              colorHex: String? = nil) -> OpenDocument? {
+                              colorHex: String? = nil,
+                              customTitle: String? = nil) -> OpenDocument? {
         guard let markdown = readMarkdown(at: url) else { return nil }
         let html = render(markdown: markdown, baseURL: url.deletingLastPathComponent())
         return OpenDocument(
@@ -754,7 +816,8 @@ final class DocumentStore: ObservableObject {
             html: html,
             lastModified: modificationDate(of: url),
             workUnitID: workUnitID,
-            colorHex: colorHex
+            colorHex: colorHex,
+            customTitle: customTitle
         )
     }
 
@@ -1103,13 +1166,15 @@ final class DocumentStore: ObservableObject {
             paths: documents.map { $0.url.path },
             workUnitIDs: documents.map { $0.workUnitID?.uuidString },
             colors: documents.map(\.colorHex),
+            titles: documents.map(\.customTitle),
             selectedPath: selectedDocument?.url.path,
             terminals: terminals.map { terminal in
                 SavedTerminal(id: terminal.id,
                               directory: terminal.workingDirectory.path,
                               workUnitID: terminal.workUnitID?.uuidString,
                               colorHex: terminal.colorHex,
-                              title: terminal.title,
+                              title: terminal.reportedTitle,
+                              customTitle: terminal.customTitle,
                               usesFixedTitle: terminal.usesFixedTitle)
             },
             webBrowsers: browsers.map { browser in
@@ -1119,7 +1184,8 @@ final class DocumentStore: ObservableObject {
                     currentURL: browserSessions[browser.id]?.url.absoluteString,
                     workUnitID: browser.workUnitID?.uuidString,
                     colorHex: browser.colorHex,
-                    title: browser.title)
+                    title: browser.reportedTitle,
+                    customTitle: browser.customTitle)
             },
             fileBrowsers: fileBrowsers.map { browser in
                 SavedFileBrowser(
@@ -1127,7 +1193,8 @@ final class DocumentStore: ObservableObject {
                     root: browser.rootURL.path,
                     currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
                     workUnitID: browser.workUnitID?.uuidString,
-                    colorHex: browser.colorHex)
+                    colorHex: browser.colorHex,
+                    customTitle: browser.customTitle)
             },
             selection: selectionSnapshot
         )
@@ -1190,7 +1257,8 @@ final class DocumentStore: ObservableObject {
         closeAllDocuments()
         restoreDocuments(paths: view.paths,
                          workUnitIDs: view.workUnitIDs,
-                         colors: view.colors)
+                         colors: view.colors,
+                         titles: view.titles)
         // A nil pane array means the view predates pane snapshots, so the
         // user's current panes are left alone. An empty array is deliberate:
         // restore a view with no pane tabs.
@@ -1209,20 +1277,24 @@ final class DocumentStore: ObservableObject {
     }
 
     /// Reopens the documents from a snapshot, skipping files that no longer
-    /// exist and restoring each document's work-unit nesting and color.
-    /// Shared by saved views and session restore.
+    /// exist and restoring each document's work-unit nesting, color and
+    /// custom display name. Shared by saved views and session restore.
     private func restoreDocuments(paths: [String],
                                   workUnitIDs: [String?]?,
-                                  colors: [String?]? = nil) {
+                                  colors: [String?]? = nil,
+                                  titles: [String?]? = nil) {
         let unitIDs = workUnitIDs ?? []
         let colors = colors ?? []
+        let titles = titles ?? []
         for (index, path) in paths.enumerated() {
             let rawID = index < unitIDs.count ? unitIDs[index] : nil
             let unitID = rawID.flatMap { $0.isEmpty ? nil : UUID(uuidString: $0) }
             let colorHex = index < colors.count ? colors[index] : nil
+            let customTitle = index < titles.count ? titles[index] : nil
             open(url: URL(fileURLWithPath: path),
                  workUnitID: unitID,
-                 colorHex: colorHex)
+                 colorHex: colorHex,
+                 customTitle: customTitle)
         }
     }
 
@@ -1244,6 +1316,7 @@ final class DocumentStore: ObservableObject {
                 workingDirectory: directory,
                 workUnitID: workUnitID,
                 colorHex: snapshot.colorHex,
+                customTitle: snapshot.customTitle,
                 title: title,
                 usesFixedTitle: usesFixedTitle)
             terminals.append(terminal)
@@ -1262,6 +1335,7 @@ final class DocumentStore: ObservableObject {
                 url: url,
                 workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)),
                 colorHex: snapshot.colorHex,
+                customTitle: snapshot.customTitle,
                 title: snapshot.title)
             browsers.append(browser)
         }
@@ -1285,7 +1359,8 @@ final class DocumentStore: ObservableObject {
                 id: snapshot.id,
                 rootURL: root,
                 workUnitID: snapshot.workUnitID.flatMap(UUID.init(uuidString:)),
-                colorHex: snapshot.colorHex)
+                colorHex: snapshot.colorHex,
+                customTitle: snapshot.customTitle)
             fileBrowsers.append(browser)
             let initialDirectory = snapshot.currentDirectory
                 .flatMap { URL(fileURLWithPath: $0) }
@@ -1457,6 +1532,7 @@ final class DocumentStore: ObservableObject {
         static let openPaths = "savedOpenFilePaths"
         static let openWorkUnitIDs = "savedOpenFileWorkUnitIDs"
         static let openColors = "savedOpenFileColors"
+        static let openTitles = "savedOpenFileTitles"
         static let selectedPath = "savedSelectedFilePath"
         static let panes = "savedPaneSnapshot"
     }
@@ -1481,6 +1557,7 @@ final class DocumentStore: ObservableObject {
             defaults.removeObject(forKey: SessionKeys.openPaths)
             defaults.removeObject(forKey: SessionKeys.openWorkUnitIDs)
             defaults.removeObject(forKey: SessionKeys.openColors)
+            defaults.removeObject(forKey: SessionKeys.openTitles)
             defaults.removeObject(forKey: SessionKeys.selectedPath)
             defaults.removeObject(forKey: SessionKeys.panes)
             return
@@ -1489,6 +1566,7 @@ final class DocumentStore: ObservableObject {
         defaults.set(documents.map { $0.workUnitID?.uuidString ?? "" },
                      forKey: SessionKeys.openWorkUnitIDs)
         defaults.set(documents.map { $0.colorHex ?? "" }, forKey: SessionKeys.openColors)
+        defaults.set(documents.map { $0.customTitle ?? "" }, forKey: SessionKeys.openTitles)
         defaults.set(selectedDocument?.url.path, forKey: SessionKeys.selectedPath)
 
         let panes = SavedPaneSnapshot(
@@ -1497,7 +1575,8 @@ final class DocumentStore: ObservableObject {
                               directory: terminal.workingDirectory.path,
                               workUnitID: terminal.workUnitID?.uuidString,
                               colorHex: terminal.colorHex,
-                              title: terminal.title,
+                              title: terminal.reportedTitle,
+                              customTitle: terminal.customTitle,
                               usesFixedTitle: terminal.usesFixedTitle)
             },
             webBrowsers: browsers.map { browser in
@@ -1507,7 +1586,8 @@ final class DocumentStore: ObservableObject {
                     currentURL: browserSessions[browser.id]?.url.absoluteString,
                     workUnitID: browser.workUnitID?.uuidString,
                     colorHex: browser.colorHex,
-                    title: browser.title)
+                    title: browser.reportedTitle,
+                    customTitle: browser.customTitle)
             },
             fileBrowsers: fileBrowsers.map { browser in
                 SavedFileBrowser(
@@ -1515,7 +1595,8 @@ final class DocumentStore: ObservableObject {
                     root: browser.rootURL.path,
                     currentDirectory: fileBrowserSessions[browser.id]?.currentDirectory.path,
                     workUnitID: browser.workUnitID?.uuidString,
-                    colorHex: browser.colorHex)
+                    colorHex: browser.colorHex,
+                    customTitle: browser.customTitle)
             },
             selection: selectionSnapshot)
         if let data = try? JSONEncoder().encode(panes) {
@@ -1535,9 +1616,11 @@ final class DocumentStore: ObservableObject {
         guard !paths.isEmpty || paneData != nil else { return }
         let unitIDs = defaults.stringArray(forKey: SessionKeys.openWorkUnitIDs) ?? []
         let colors = defaults.stringArray(forKey: SessionKeys.openColors) ?? []
+        let titles = defaults.stringArray(forKey: SessionKeys.openTitles) ?? []
         restoreDocuments(paths: paths,
                          workUnitIDs: unitIDs,
-                         colors: colors.map { $0.isEmpty ? nil : $0 })
+                         colors: colors.map { $0.isEmpty ? nil : $0 },
+                         titles: titles.map { $0.isEmpty ? nil : $0 })
         if let paneData,
            let panes = try? JSONDecoder().decode(SavedPaneSnapshot.self, from: paneData) {
             restoreTerminals(from: panes.terminals)

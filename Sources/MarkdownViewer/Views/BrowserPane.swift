@@ -122,7 +122,7 @@ private struct BrowserPaneContent: View {
             Image(systemName: "safari")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title)
+                Text(browser.title)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)

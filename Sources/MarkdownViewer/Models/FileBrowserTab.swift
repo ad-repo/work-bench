@@ -17,25 +17,33 @@ struct FileBrowserTab: Identifiable, Equatable {
     let workUnitID: WorkUnit.ID?
     /// An optional sidebar tint the user picked for this tab.
     var colorHex: String?
-    /// The tab label: the root folder's name.
-    var title: String
+    /// The name the user gave this tab, if any; the root folder's name is
+    /// shown when it is nil.
+    var customTitle: String?
+    /// The label derived from the root folder, or the worktree role label.
+    let defaultTitle: String
+
+    /// The tab label: the user's chosen name, or the root folder's name.
+    var title: String { customTitle ?? defaultTitle }
 
     init(id: UUID = UUID(),
          rootURL: URL,
          workUnitID: WorkUnit.ID? = nil,
          colorHex: String? = nil,
+         customTitle: String? = nil,
          title: String? = nil) {
         let standardized = rootURL.standardizedFileURL
         self.id = id
         self.rootURL = standardized
         self.workUnitID = workUnitID
         self.colorHex = colorHex
+        self.customTitle = customTitle
         if let title {
-            self.title = title
+            self.defaultTitle = title
         } else if workUnitID != nil {
-            self.title = Self.worktreeTitle
+            self.defaultTitle = Self.worktreeTitle
         } else {
-            self.title = standardized.lastPathComponent.isEmpty
+            self.defaultTitle = standardized.lastPathComponent.isEmpty
                 ? "File Browser"
                 : standardized.lastPathComponent
         }

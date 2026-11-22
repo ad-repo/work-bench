@@ -9,6 +9,10 @@ struct SavedTerminal: Codable, Equatable {
     var workUnitID: String?
     var colorHex: String?
     var title: String?
+    /// The user's chosen tab name; when set it wins over `title` after
+    /// restore, while `title` keeps the last shell-reported name as a
+    /// fallback. Optional so older snapshots still decode.
+    var customTitle: String?
     /// Optional so snapshots saved before role labels existed still decode;
     /// work-unit terminals are treated as fixed consoles on restore.
     var usesFixedTitle: Bool?
@@ -18,12 +22,14 @@ struct SavedTerminal: Codable, Equatable {
          workUnitID: String? = nil,
          colorHex: String? = nil,
          title: String? = nil,
+         customTitle: String? = nil,
          usesFixedTitle: Bool? = nil) {
         self.id = id
         self.directory = directory
         self.workUnitID = workUnitID
         self.colorHex = colorHex
         self.title = title
+        self.customTitle = customTitle
         self.usesFixedTitle = usesFixedTitle
     }
 }
@@ -38,19 +44,23 @@ struct SavedWebBrowser: Codable, Equatable {
     var workUnitID: String?
     var colorHex: String?
     var title: String?
+    /// The user's chosen tab name, winning over the reported `title`.
+    var customTitle: String?
 
     init(id: UUID,
          url: String,
          currentURL: String? = nil,
          workUnitID: String? = nil,
          colorHex: String? = nil,
-         title: String? = nil) {
+         title: String? = nil,
+         customTitle: String? = nil) {
         self.id = id
         self.url = url
         self.currentURL = currentURL
         self.workUnitID = workUnitID
         self.colorHex = colorHex
         self.title = title
+        self.customTitle = customTitle
     }
 }
 
@@ -63,17 +73,21 @@ struct SavedFileBrowser: Codable, Equatable {
     var currentDirectory: String?
     var workUnitID: String?
     var colorHex: String?
+    /// The user's chosen tab name; nil restores the folder-derived label.
+    var customTitle: String?
 
     init(id: UUID,
          root: String,
          currentDirectory: String? = nil,
          workUnitID: String? = nil,
-         colorHex: String? = nil) {
+         colorHex: String? = nil,
+         customTitle: String? = nil) {
         self.id = id
         self.root = root
         self.currentDirectory = currentDirectory
         self.workUnitID = workUnitID
         self.colorHex = colorHex
+        self.customTitle = customTitle
     }
 }
 
