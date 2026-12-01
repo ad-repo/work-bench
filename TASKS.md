@@ -229,3 +229,300 @@
       all targets green)
 - [ ] CI on this PR stays green (the new Xcode-selection and version-assert
       steps run for the first time here)
+
+# New Work: Clone or Pull Request
+
+- [x] Define a work-origin model that parses a repository URL or a GitHub PR
+      URL and carries the kind, source URL, clone URL and sidebar title
+- [x] Generalize `WorkUnit` and persistence to represent both clone and PR
+      units, decoding existing PR-only records without migration
+- [x] Add a store creation path that clones into a managed worktree for both
+      kinds (PR also fetches its head) and selects/persists the new unit
+- [x] Replace the sidebar New menu's single PR entry with Clone Repository…
+      and Review Pull Request… entries backed by one mode-aware sheet
+- [x] Open a terminal in the new unit's worktree for both flows; keep the PR
+      opening its page in the browser
+- [x] Update the sidebar and overview to label clone units as repositories
+      instead of pull requests
+- [x] Tests: clone/PR parsing, both creation paths, invalid input, git
+      failure cleanup, and legacy-record decoding
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Worktree File Browser Tabs
+
+- [x] Add `FileBrowserTab`, `FileEntry` and a `FileBrowserSession` that owns
+      directory navigation, selection, search and hidden-file state
+- [x] Add file-browser lifecycle to `DocumentStore`: open/select/close,
+      nested-unit lookup, session cache, and opening selected files into the
+      tab's work unit
+- [x] Make New open a file-browser tab beside the terminal while leaving the
+      terminal focused, and add browse actions to the work-unit overview and
+      context menu
+- [x] Add `FileBrowserPane` with folder navigation, search, hidden-file
+      toggle, double-click open/navigate and multi-file Open Selected
+- [x] Wire file browsers into sidebar rows/search, detail-column precedence,
+      selection coordinator, ⌘W/⌘R labels, close fallbacks and tab cycling
+- [x] Tests: lifecycle/selection/nesting, directory navigation and filtering,
+      nested file opening, sidebar rows/search, cycling and New workflow
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Worktree Context Menu Placement
+
+- [x] Move Browse Worktree next to Reveal Worktree in Finder in the work-unit
+      context menu
+- [x] Update `TASKS.md` and run `swift build` / `swift test`
+
+# Full Artifact Persistence
+
+- [x] Add backward-compatible snapshot models for terminal, web-browser and
+      file-browser tabs plus the visible-tab selection
+- [x] Capture every nested artifact and current pane state in saved views and
+      session save
+- [x] Restore every artifact and the selection from saved views and session
+      restore, keeping existing terminal shells running
+- [x] Allow saving a view when only pane tabs are open and update the menu's
+      count/gating
+- [x] Tests: saved-view round-trip, nesting and selection, session round-trip,
+      legacy compatibility and live-terminal preservation
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Worktree Markdown Restore
+
+- [x] Add regression tests that create a Markdown file in a work unit, save a
+      view/session, restore, and assert the nested tab returns
+- [x] Add a failing test showing a newly created Markdown tab must be written
+      to the relaunch session immediately, not only on app termination
+- [x] Inject the session defaults into `DocumentStore` and persist session
+      state whenever documents, panes or selection change
+- [x] Verify legacy views and pane-only views still restore correctly
+- [x] Run `swift build` / `swift test` and rebuild the `dist` app bundle
+
+# Markdown And Text Editing
+
+- [x] Add working-copy/dirty state and editor mode to documents, plus store
+      actions for editing, saving, reverting and dirty-safe reload
+- [x] Add a source/preview toggle, editable source view, dirty header, save
+      button and Cmd+S/Revert commands
+- [x] Show unsaved state in sidebar rows and confirm before closing or
+      reverting a dirty document
+- [x] Tests: Markdown and text save round-trips, dirty tracking, live preview,
+      external-change protection, save failure and dirty-close confirmation
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Remove View Mode Label
+
+- [x] Hide the visible View mode picker title while keeping the segmented
+      control and its accessibility label
+- [x] Run `swift build` / `swift test` and rebuild the `dist` app bundle
+
+# Distinct Worktree Pane Titles
+
+- [x] Give worktree file browsers the title “Worktree Files” and worktree
+      terminals the fixed title “Worktree Console” when opened from the New
+      flow, work-unit context menu, overview, or ⌘T
+- [x] Preserve the fixed Console title through shell title updates and saved
+      view/session restore
+- [x] Add tests for the two titles and for Console title persistence
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Nestable Group Discuss
+
+- [x] Add document/work-unit chat scope and context models; let `ChatStore`
+      keep separate conversations per scope without breaking document chats
+- [x] Add bounded worktree file access: index text files and attach files a
+      prompt names, alongside the open documents already used as context
+- [x] Add group Discuss selection to `DocumentStore` and saved-view/session
+      state, clearing it when a document or pane is selected
+- [x] Add a Discuss row inside each work-unit disclosure group and wire its
+      sidebar selection/visibility
+- [x] Scope `ChatSidebarView` and `MainView` to the selected group while
+      showing the group overview in the detail column
+- [x] Tests: scope separation, worktree file access, nested row/selection and
+      persistence
+- [x] Persist group chat transcripts by work-unit ID across relaunch, with
+      isolated storage in tests
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Persist All Chat Conversations
+
+- [x] Persist document conversations alongside group conversations
+- [x] Restore both conversation kinds on launch
+- [x] Add a document-chat relaunch/clear test
+- [x] Run `swift build` / `swift test` and rebuild the signed app bundle
+
+# Empty Group Add Actions
+
+- [x] Add store paths for adding files to a chosen group, creating a named
+      Markdown file at a chosen location, and opening a terminal in a group
+- [x] Add a reusable group "add" menu with files, Markdown, browser, terminal
+      and folder-browser actions
+- [x] Wire the add actions into the empty-group context menu and overview
+- [x] Keep a terminal added to an empty group from taking the fixed
+      “Worktree Console” title
+- [x] Tests: named Markdown creation, group terminal nesting, and adding files
+      to a chosen group
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Empty Nesting Groups
+
+- [x] Add a group work-unit kind with optional source/worktree and persisted
+      label IDs, decoding existing records without migration
+- [x] Add store operations to create, rename, label and delete empty groups
+      without touching the filesystem
+- [x] Let open documents move between groups/top level, including drops of
+      file URLs onto group rows
+- [x] Add a New Empty Group sheet and sidebar entry
+- [x] Show group labels, label menus and drag/drop targets in the sidebar, and
+      include group labels in search
+- [x] Make the overview, pane actions and group chat work without a worktree;
+      deleting a group unnests its documents instead of closing them
+- [x] Tests: group creation/persistence, document moves, label persistence,
+      sidebar identities/search and group-safe overview state
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, and rebuild the
+      `dist` app bundle
+
+# Scoped Console Paths
+
+- [x] Fix the terminal path rule: a worktree URL belongs only to the nest that
+      opened it; a standalone console with no URL opens in the user's home
+- [x] Remove the selected-document folder fallback from plain new terminals,
+      group terminals and the new-terminal help text
+- [x] Update existing terminal tests and add regressions for document/worktree
+      path leakage and the home default
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Browser URL Input
+
+- [x] Add an editable address field with Return/Go navigation to the browser
+      pane header
+- [x] Normalize bare domains to https, allow only http/https and show an
+      invalid-address error
+- [x] Add tests for valid, bare-domain and rejected URL input
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Single Nest Context Menu
+
+- [x] Replace the separate empty-group and work-unit context-menu builders
+      with one menu that adapts to the nest's capabilities
+- [x] Keep add, labels, worktree utilities, archive and delete actions in that
+      one menu without showing worktree-only actions for empty groups
+- [x] Add or update sidebar tests for the unified nest menu
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# View Switch Recovery
+
+- [x] Snapshot the tabs a view load replaces into an in-memory one-step
+      history, reusing the saved-view snapshot format
+- [x] Let every load refresh that snapshot so restore toggles between the last
+      two arrangements
+- [x] Route restore through the dirty-document confirmation
+- [x] Add **Tabs → Restore Previous View** and a sidebar undo button that
+      appears only while a restore is available
+- [x] Tests: restore documents, nesting, colors, panes and visible tab;
+      toggle back; no-op without history; dirty-edit confirmation
+
+## Verify
+
+- `swift build` — passes (one pre-existing `DocumentStore.swift:127`
+  main-actor warning).
+- `swift test` — 212 tests in 23 suites pass.
+- Manual: open a few tabs, load a saved view, then use **Tabs → Restore
+  Previous View** or the sidebar undo button; the replaced arrangement comes
+  back, and the command switches back if used again.
+
+# Sidebar Tab Colors
+
+- [x] Add optional `colorHex` to documents, terminals, web browsers, file
+      browsers and work units, with backward-compatible decoding
+- [x] Persist colors through saved views, session snapshots and work-unit
+      records
+- [x] Add store actions to set or clear a color for each tab kind and group
+- [x] Put a small clickable color circle on each tab, group and Discuss row,
+      opening a palette plus the system color picker
+- [x] Paint the tab row itself — background wash and icon tint — rather than
+      previewing the color in the button
+- [x] Make a nest's color cover every tab inside it while the nest has one;
+      per-tab color controls return when the nest color is cleared
+- [x] Tests: model round-trips, saved-view/session colors, group persistence,
+      sidebar mapping and nest-wide color inheritance
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+## Verify
+
+- `swift build` — passes (one pre-existing `DocumentStore.swift:127`
+  main-actor warning).
+- `swift test` — 208 tests in 22 suites pass.
+- Manual: each document, terminal, browser, file-browser, group and Discuss
+  row shows a small hollow circle; click it, pick a palette swatch or a custom
+  color, and the row's background and icon tint. Applying a color to a group
+  tints every row in its nest; nested tabs' individual color controls hide
+  while the nest owns the color and return after **No Color**. Group colors
+  survive relaunch; tab colors survive saved views and session restore.
+
+# Group Chat URL Fetching
+
+- [x] Drop the in-progress DOM text capture and keep only each nested browser's
+      title and current URL as context metadata
+- [x] Extend `LLMClient` with an OpenAI-compatible `fetch_url` tool: bounded
+      HTML-to-text fetching, exact allowlist enforcement, redirect checks, and
+      tool-result continuation of the streamed reply
+- [x] Pass only the group's browser URLs into `LLMClient.Request` and tell the
+      model which pages it may fetch; document chats get no fetch tool
+- [x] Update the group Discuss context copy to describe browser URL fetching
+- [x] Add tests for tool request bodies, streamed tool calls, allowlist
+      rejection, fetch-and-continue replies, and nest scoping
+- [x] Restore the bounded SSE fragment accumulator after the tool-call parser rewrite
+- [x] Cap fetched bytes while streaming the response instead of buffering an
+      unknown-length page
+- [x] Ignore URL fragments when matching a tool-call URL to the allowlist
+- [x] Keep reply text streaming incrementally while tool-call fragments accumulate
+- [x] Run `swift build` / `swift test` and rebuild the signed `dist` app bundle
+
+# Editable Tab and Group Titles
+
+- [x] Add a custom display title to documents, terminals, web browsers and
+      file browsers, falling back to the derived name when unset
+- [x] Add store actions to rename each tab kind; blank input clears the tab
+      back to its derived name, while a group rename ignores blank input
+- [x] Keep shell- and page-reported titles updating underneath a custom tab
+      name so clearing the name shows the latest reported title
+- [x] Add a shared inline title editor to the sidebar: double-click a title,
+      Return commits, Escape cancels, clicking away commits
+- [x] Replace the group-only Rename alert with a **Rename…** context-menu item
+      that opens the same inline editor on every renameable row
+- [x] Persist custom titles through saved views, session restore and pane
+      snapshots, with legacy snapshots still decoding
+- [x] Tests: rename/clear on every kind, reported-title updates, routing,
+      persistence, and legacy decoding
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 224 tests in 24 suites pass.
+- Manual: double-click any document, terminal, browser, file-browser or group
+  title, type a name and press Return; Escape leaves the old name. A renamed
+  terminal keeps its name as the shell reports new titles, and clearing the
+  name restores the reported title. Names survive a relaunch as well as a
+  saved-view round trip.
+
+# Discuss API Key Regression
+
+- [x] Reproduce the failure in the running app: saved key is visible, but a
+      group Discuss send returns OpenAI’s missing-Authorization error
+- [x] Add a regression test that a saved key reaches both document and group
+      Discuss requests
+- [x] Instrument the app-only send path to confirm the Keychain secret is read
+      and attached to `LLMClient.Request.apiKey`
+- [x] Capture the outgoing request against a local endpoint; the Bearer header
+      is present, so the failure came from the long-running stale app process
+- [x] Rebuild and relaunch the signed `dist` app bundle; the same saved key now
+      works for Discuss
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, rebuild the signed
+      `dist` app bundle, and confirm the relaunched app uses it; the user
+      confirmed Discuss works again

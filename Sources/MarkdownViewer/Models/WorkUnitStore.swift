@@ -5,6 +5,8 @@ import Foundation
 enum ReviewError: LocalizedError, Equatable {
     /// The URL is not a GitHub pull request URL.
     case invalidPullRequestURL
+    /// The input is neither a git repository URL nor a local path.
+    case invalidRepositoryURL
     /// Git could not clone the repository or create the worktree; the
     /// associated value is git's own message.
     case worktreeCreationFailed(String)
@@ -16,8 +18,10 @@ enum ReviewError: LocalizedError, Equatable {
         switch self {
         case .invalidPullRequestURL:
             "That is not a GitHub pull request URL. Use the PR's own address, e.g. https://github.com/owner/repo/pull/123."
+        case .invalidRepositoryURL:
+            "That is not a git repository URL. Enter an https or ssh clone URL, or a local repository path."
         case .worktreeCreationFailed(let message):
-            "The pull request could not be checked out into a worktree. \(message)"
+            "The repository could not be checked out into a worktree. \(message)"
         case .gitFailed(let exitStatus, let output):
             "A git command failed (exit status \(exitStatus)). \(output)"
         }
@@ -94,34 +98,108 @@ final class WorkUnitStore: ObservableObject {
             .appendingPathComponent("Reviews", isDirectory: true)
     }
 
-    // MARK: - Creating reviews
+    // MARK: - Creating work units
 
-    /// Creates a review work unit for the PR URL: clones the repository and
-    /// checks the PR out into a git worktree under the managed reviews
-    /// folder, then records and selects the unit. The git commands run off
-    /// the main actor so the UI stays responsive while the clone runs.
+    /// Creates a review work unit for a GitHub PR URL. This is the narrow
+    /// entry point for the existing review flow; it parses the URL and hands
+    /// off to the shared worktree creation path.
     @discardableResult
     func createReview(prURLString: String, issueReference: String?) async throws -> WorkUnit {
-        guard let pr = PullRequest.parse(url: prURLString) else {
+        guard let origin = WorkOrigin.pullRequest(prURLString) else {
             throw ReviewError.invalidPullRequestURL
         }
-        // A unique directory per unit, so the same PR can be reviewed again
-        // without colliding with an earlier review's worktree. The
-        // repository slug's "/" is flattened to "-" so each unit is a
-        // single component under Reviews (a nested one would leave an
-        // empty owner folder behind on delete); `parse(url:)` has already
-        // constrained the slug to filesystem-safe characters.
+        return try await createUnit(for: origin, issueReference: issueReference)
+    }
+
+    /// Creates a clone work unit for a git repository URL or local path.
+    @discardableResult
+    func createClone(repositoryURLString: String, issueReference: String?) async throws -> WorkUnit {
+        guard let origin = WorkOrigin.clone(repositoryURLString) else {
+            throw ReviewError.invalidRepositoryURL
+        }
+        return try await createUnit(for: origin, issueReference: issueReference)
+    }
+
+    /// Creates an empty group that organizes open files without a repository
+    /// or worktree, selects it and persists it with the other groups.
+    @discardableResult
+    func createGroup(title: String, labelIDs: [UUID] = []) -> WorkUnit {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
+                            labelIDs: labelIDs,
+                            createdAt: now())
+        units.append(unit)
+        selectedWorkUnitID = unit.id
+        persist()
+        return unit
+    }
+
+    /// Renames a group, ignoring blank input so a row never loses its title.
+    func rename(_ id: WorkUnit.ID, to title: String) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, units[index].title != trimmed else { return }
+        units[index].title = trimmed
+        persist()
+    }
+
+    /// Sets or clears the sidebar tint recorded on one group.
+    func setColor(_ colorHex: String?, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }),
+              units[index].colorHex != colorHex else { return }
+        units[index].colorHex = colorHex
+        persist()
+    }
+
+    /// Replaces the labels attached to a group. Label IDs belong to
+    /// `LabelStore`; this store only records which ones the group carries.
+    func setLabels(_ labelIDs: [UUID], for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        let unique = Array(Set(labelIDs))
+        guard units[index].labelIDs != unique else { return }
+        units[index].labelIDs = unique
+        persist()
+    }
+
+    /// Adds or removes one label on a group.
+    func toggleLabel(_ labelID: UUID, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        if let labelIndex = units[index].labelIDs.firstIndex(of: labelID) {
+            units[index].labelIDs.remove(at: labelIndex)
+        } else {
+            units[index].labelIDs.append(labelID)
+        }
+        persist()
+    }
+
+    /// Clones `origin`'s repository into a managed folder, checks out a
+    /// worktree (the PR head for reviews, `HEAD` for clones), then records and
+    /// selects the unit. Git runs off the main actor so the UI stays
+    /// responsive while the clone runs.
+    @discardableResult
+    func createUnit(for origin: WorkOrigin, issueReference: String?) async throws -> WorkUnit {
+        // A unique directory per unit, so the same source can be opened again
+        // without colliding with an earlier worktree. Every origin's prefix
+        // is a single filesystem-safe component under Reviews (a nested one
+        // would leave an empty owner folder behind on delete).
         let unitDirectory = reviewsDirectory
-            .appendingPathComponent("\(pr.repository.replacingOccurrences(of: "/", with: "-"))-\(pr.number)-\(UUID().uuidString.prefix(8))",
+            .appendingPathComponent("\(origin.directoryPrefix)-\(UUID().uuidString.prefix(8))",
                                     isDirectory: true)
         let issue = issueReference?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cloneURL = origin.cloneURL.absoluteString
+        let prNumber: Int?
+        if case .pullRequest(let pr) = origin { prNumber = pr.number } else { prNumber = nil }
         let runner = git
         let worktree = try await Task.detached(priority: .userInitiated) {
-            try WorkUnitStore.createWorktree(for: pr, in: unitDirectory, git: runner)
+            try WorkUnitStore.createWorktree(cloneURL: cloneURL,
+                                             prNumber: prNumber,
+                                             in: unitDirectory,
+                                             git: runner)
         }.value
-        let unit = WorkUnit(prURL: pr.url,
+        let unit = WorkUnit(sourceURL: origin.sourceURL,
+                            kind: origin.kind,
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
-                            title: pr.title,
+                            title: origin.title,
                             worktreePath: worktree.path,
                             createdAt: now())
         units.append(unit)
@@ -130,20 +208,30 @@ final class WorkUnitStore: ObservableObject {
         return unit
     }
 
-    /// Clones `pr`'s repository into `unitDirectory` and checks the PR out
-    /// into a `worktree` folder beside the clone. A failed attempt removes
-    /// the half-created unit directory so a retry starts fresh.
-    nonisolated private static func createWorktree(for pr: PullRequest,
+    /// Clones the repository into `unitDirectory` and checks out a `worktree`
+    /// folder beside it. PRs fetch their head first; plain clones use the
+    /// repository's default `HEAD`. A failed attempt removes the half-created
+    /// unit directory so a retry starts fresh.
+    nonisolated private static func createWorktree(cloneURL: String,
+                                                   prNumber: Int?,
                                                    in unitDirectory: URL,
                                                    git: GitRunner) throws -> URL {
         let repository = unitDirectory.appendingPathComponent("repo", isDirectory: true)
         let worktree = unitDirectory.appendingPathComponent("worktree", isDirectory: true)
         do {
-            // Quiet flags keep the pipe small; errors still reach stderr.
-            _ = try git(["clone", "--quiet", "--no-checkout", pr.cloneURL.absoluteString,
-                         repository.path], nil)
-            _ = try git(["fetch", "--quiet", "origin", "pull/\(pr.number)/head"], repository)
-            _ = try git(["worktree", "add", worktree.path, "FETCH_HEAD"], repository)
+            // Quiet flags keep the pipe small; errors still reach stderr. A
+            // PR only needs the fetched head in its worktree, so its clone
+            // keeps the original `--no-checkout` behavior.
+            var cloneArguments = ["clone", "--quiet"]
+            if prNumber != nil { cloneArguments.append("--no-checkout") }
+            cloneArguments += [cloneURL, repository.path]
+            _ = try git(cloneArguments, nil)
+            if let prNumber {
+                _ = try git(["fetch", "--quiet", "origin", "pull/\(prNumber)/head"], repository)
+                _ = try git(["worktree", "add", worktree.path, "FETCH_HEAD"], repository)
+            } else {
+                _ = try git(["worktree", "add", worktree.path, "HEAD"], repository)
+            }
             return worktree
         } catch let error as ReviewError {
             // A typed git failure already carries its user-facing message.
@@ -246,13 +334,17 @@ final class WorkUnitStore: ObservableObject {
     func delete(_ id: WorkUnit.ID) throws {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let unit = units[index]
-        // Only ever remove directories the store manages, whatever the
-        // record happens to contain. A directory that is already gone
-        // still lets the record be deleted.
-        let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
-        if isManagedUnitDirectory(unitDirectory),
-           fileManager.fileExists(atPath: unitDirectory.path) {
-            try fileManager.removeItem(at: unitDirectory)
+        // Empty groups own no directory, so deleting one only removes the
+        // record; its files stay open and become top-level in the caller.
+        if unit.hasWorktree {
+            // Only ever remove directories the store manages, whatever the
+            // record happens to contain. A directory that is already gone
+            // still lets the record be deleted.
+            let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
+            if isManagedUnitDirectory(unitDirectory),
+               fileManager.fileExists(atPath: unitDirectory.path) {
+                try fileManager.removeItem(at: unitDirectory)
+            }
         }
         units.remove(at: index)
         if selectedWorkUnitID == id { selectedWorkUnitID = nil }
@@ -287,10 +379,15 @@ final class WorkUnitStore: ObservableObject {
         }
     }
 
-    /// Whether `name` matches the `<slug>-<number>-<uuid prefix>` shape
-    /// createReview generates, e.g. `owner-repo-12-1A2B3C4D`.
+    /// Whether `name` matches a generated unit directory: the PR shape
+    /// `<slug>-<number>-<uuid prefix>` (e.g. `owner-repo-12-1A2B3C4D`) or the
+    /// clone shape `clone-<repo>-<uuid prefix>`.
     nonisolated static func isGeneratedUnitDirectoryName(_ name: String) -> Bool {
-        isUnitTailName(name, minimumParts: 4)
+        let parts = name.split(separator: "-")
+        if parts.count >= 3, parts[0] == "clone" {
+            return isUUIDPrefix(parts[parts.count - 1])
+        }
+        return isUnitTailName(name, minimumParts: 4)
     }
 
     /// Whether `name` matches the inner component of the pre-flattening
@@ -307,8 +404,13 @@ final class WorkUnitStore: ObservableObject {
         let parts = name.split(separator: "-")
         guard parts.count >= minimumParts,
               let number = Int(parts[parts.count - 2]), number > 0 else { return false }
-        let uuidPrefix = parts[parts.count - 1]
-        return uuidPrefix.count == 8 && uuidPrefix.allSatisfy(\.isHexDigit)
+        return isUUIDPrefix(parts[parts.count - 1])
+    }
+
+    /// Whether `part` is the 8-character hex prefix appended to generated
+    /// unit directory names.
+    private nonisolated static func isUUIDPrefix(_ part: Substring) -> Bool {
+        part.count == 8 && part.allSatisfy(\.isHexDigit)
     }
 
     // MARK: - Persistence

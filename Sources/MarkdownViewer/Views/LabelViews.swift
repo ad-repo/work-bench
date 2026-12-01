@@ -20,6 +20,16 @@ enum HexColor {
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
+    /// The `#RRGGBB` form of a picked color, or nil when it cannot be
+    /// converted to sRGB.
+    static func hex(from color: Color) -> String? {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        let red = Int((rgb.redComponent * 255).rounded())
+        let green = Int((rgb.greenComponent * 255).rounded())
+        let blue = Int((rgb.blueComponent * 255).rounded())
+        return String(format: "#%02X%02X%02X", red, green, blue)
+    }
+
     /// Black or white, whichever reads better on top of the given color.
     static func contrastText(_ hex: String) -> Color {
         guard let rgb = components(hex) else { return .white }
@@ -92,6 +102,42 @@ struct LabelMenuItems: View {
         Button("New Label…") {
             promptForNewLabel(assigningTo: path)
         }
+    }
+}
+
+/// The toggles and creation action shown inside a group's "Labels" menu.
+struct GroupLabelMenuItems: View {
+    @EnvironmentObject private var labels: LabelStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
+    let unit: WorkUnit
+
+    var body: some View {
+        ForEach(labels.allLabels) { label in
+            Toggle(label.name, isOn: Binding(
+                get: { unit.labelIDs.contains(label.id) },
+                set: { _ in workUnits.toggleLabel(label.id, for: unit.id) }
+            ))
+        }
+        if !labels.allLabels.isEmpty { Divider() }
+        Button("New Label…") { promptForNewLabel() }
+    }
+
+    /// Creates a label through the injected stores so the group's own store —
+    /// not a global singleton — receives both the label and the attachment.
+    @MainActor
+    private func promptForNewLabel() {
+        let alert = NSAlert()
+        alert.messageText = "New Label"
+        alert.informativeText = "Enter a name; the group will be tagged with it."
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        field.placeholderString = "Label name"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn,
+              let label = labels.createLabel(named: field.stringValue) else { return }
+        workUnits.toggleLabel(label.id, for: unit.id)
     }
 }
 

@@ -41,7 +41,13 @@ struct MarkdownViewerApp: App {
                 .keyboardShortcut("o", modifiers: .command)
             }
 
-            CommandGroup(replacing: .saveItem) { }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") { store.saveSelected() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(!store.canSaveSelected)
+                Button("Revert to Saved Version") { store.requestRevertSelected() }
+                    .disabled(!store.canRevertSelected)
+            }
 
             CommandMenu("Tabs") {
                 Button("Next Tab") { store.selectNext() }
@@ -68,17 +74,22 @@ struct MarkdownViewerApp: App {
                     .keyboardShortcut("t", modifiers: .command)
                 Divider()
                 Button("Save View…") { promptForNewView() }
-                    .disabled(store.documents.isEmpty)
+                    .disabled(!store.canSaveCurrentView)
                 Menu("Open View") {
                     if savedViews.views.isEmpty {
                         Text("No Saved Views")
                     } else {
                         ForEach(savedViews.views) { view in
-                            Button(view.name) { store.open(view) }
+                            Button(view.name) { store.requestOpen(view) }
                         }
                     }
                 }
                 .disabled(savedViews.views.isEmpty)
+                Divider()
+                Button("Restore Previous View") {
+                    store.requestRestorePreviousView()
+                }
+                .disabled(!store.canRestorePreviousView)
             }
 
             SidebarCommands()

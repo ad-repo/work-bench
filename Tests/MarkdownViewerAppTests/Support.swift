@@ -82,7 +82,7 @@ struct ChatFixture {
     let recorder: StreamRecorder
     let chat: ChatStore
 
-    init(apiKey: String? = "sk-test") {
+    init(apiKey: String? = "sk-test", chatStorageURL: URL? = nil) {
         defaults = makeScratchDefaults()
         keychain = InMemoryKeychain()
         settings = ChatSettings(defaults: defaults)
@@ -91,7 +91,10 @@ struct ChatFixture {
         if let apiKey {
             try? keys.save(secret: apiKey)
         }
-        chat = ChatStore(settings: settings, keys: keys, stream: { [recorder] in recorder.stream($0) })
+        chat = ChatStore(settings: settings,
+                         keys: keys,
+                         storageURL: chatStorageURL,
+                         stream: { [recorder] in recorder.stream($0) })
     }
 }
 

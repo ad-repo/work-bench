@@ -1,3 +1,4 @@
+import Foundation
 import MarkdownViewerChat
 import Testing
 @testable import MarkdownViewer
@@ -107,6 +108,25 @@ struct ChatStoreTests {
         #expect(request?.turns.first?.content == "first\n\nsecond")
     }
 
+    @Test("a saved key is attached to document and group requests")
+    func usesSavedKey() async throws {
+        let fixture = ChatFixture(apiKey: "sk-saved-key")
+        fixture.recorder.handler = { _ in StreamRecorder.immediate(["ok"]) }
+
+        fixture.chat.send("hi", in: path, documentName: "note.md", documentText: nil)
+        #expect(await waitUntil { !fixture.chat.conversation(for: self.path).isStreaming })
+
+        let documentRequest = try #require(fixture.recorder.requests.first)
+        #expect(documentRequest.apiKey == "sk-saved-key")
+
+        let scope = ChatScope.workUnit(id: UUID(), name: "repo")
+        fixture.chat.send("hello group", in: scope, context: ChatContext())
+        #expect(await waitUntil { !fixture.chat.conversation(for: scope.id).isStreaming })
+
+        let groupRequest = try #require(fixture.recorder.requests.last)
+        #expect(groupRequest.apiKey == "sk-saved-key")
+    }
+
     @Test("sending without a key still posts, for local servers that need none")
     func sendsWithoutKey() async {
         let fixture = ChatFixture(apiKey: nil)
@@ -141,6 +161,31 @@ struct ChatStoreTests {
 
         #expect(fixture.chat.conversation(for: path).messages.isEmpty)
         #expect(fixture.chat.conversation(for: path).streamingText == nil)
+    }
+
+    @Test("a document transcript survives relaunch and a clear removes it")
+    func documentTranscriptPersists() async throws {
+        let storageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("document-chat-transcript-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storageURL) }
+        let fixture = ChatFixture(chatStorageURL: storageURL)
+        fixture.recorder.handler = { _ in StreamRecorder.immediate(["remembered reply"]) }
+
+        fixture.chat.send("remember this", in: path, documentName: "note.md", documentText: nil)
+        #expect(await waitUntil { !fixture.chat.conversation(for: self.path).isStreaming })
+
+        func relaunched() -> ChatStore {
+            ChatStore(settings: fixture.settings,
+                      keys: fixture.keys,
+                      storageURL: storageURL,
+                      stream: { _ in StreamRecorder.immediate([]) })
+        }
+
+        let restored = relaunched().conversation(for: path)
+        #expect(restored.messages.map(\.text) == ["remember this", "remembered reply"])
+
+        fixture.chat.clear(for: path)
+        #expect(relaunched().conversation(for: path).messages.isEmpty)
     }
 
     @Test("clearing mid-stream then resending yields only the new reply")

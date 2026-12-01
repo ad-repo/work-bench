@@ -32,6 +32,26 @@ struct BrowserTabTests {
         URL(string: string)!
     }
 
+    @Test("browser address input accepts web URLs and bare domains")
+    func addressInputNormalizesWebURLs() {
+        #expect(BrowserSession.normalizedURL(from: "  example.com/docs  ")?.absoluteString
+            == "https://example.com/docs")
+        #expect(BrowserSession.normalizedURL(from: "http://localhost:3000/health")?.absoluteString
+            == "http://localhost:3000/health")
+        #expect(BrowserSession.normalizedURL(from: "https://github.com/owner/repo/pull/12")?.absoluteString
+            == "https://github.com/owner/repo/pull/12")
+    }
+
+    @Test("browser address input rejects non-web schemes and empty input")
+    func addressInputRejectsInvalidValues() {
+        #expect(BrowserSession.normalizedURL(from: "") == nil)
+        #expect(BrowserSession.normalizedURL(from: "   ") == nil)
+        #expect(BrowserSession.normalizedURL(from: "https://") == nil)
+        #expect(BrowserSession.normalizedURL(from: "ftp://example.com/file") == nil)
+        #expect(BrowserSession.normalizedURL(from: "file:///etc/passwd") == nil)
+        #expect(BrowserSession.normalizedURL(from: "about:blank") == nil)
+    }
+
     @Test("browser tabs open as panes and close cleanly")
     func browserLifecycle() throws {
         let store = makeStore()

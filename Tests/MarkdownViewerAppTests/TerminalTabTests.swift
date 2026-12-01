@@ -34,10 +34,11 @@ struct TerminalTabTests {
         store.open(url: url)
         let document = try #require(store.selectedDocument)
 
-        // The terminal opens in the selected document's folder and takes over
-        // the detail column without disturbing open documents.
+        // A standalone terminal opens in the home folder and takes over the
+        // detail column without disturbing open documents. The selected file's
+        // folder must not become a console path.
         let terminal = store.openTerminalTab()
-        #expect(terminal.workingDirectory == document.url.deletingLastPathComponent())
+        #expect(terminal.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
         #expect(store.selectedTerminal?.id == terminal.id)
         #expect(store.documents.count == 1)
 
@@ -85,7 +86,25 @@ struct TerminalTabTests {
         #expect(store.terminals.first { $0.id == terminal.id }?.title == "vim — notes")
     }
 
-    @Test("terminals default to the home folder when no document is open")
+    @Test("a worktree console keeps its role title when the shell reports a title")
+    func worktreeConsoleKeepsFixedTitle() throws {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("console-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let terminal = store.openTerminal(in: root, workUnitID: UUID())
+
+        #expect(terminal.title == TerminalTab.worktreeConsoleTitle)
+        #expect(terminal.usesFixedTitle)
+        store.updateTerminalTitle(terminal.id, title: root.lastPathComponent)
+        #expect(store.terminals.first { $0.id == terminal.id }?.title
+            == TerminalTab.worktreeConsoleTitle)
+    }
+
+    @Test("terminals default to the home folder when no worktree is active")
     func homeFallback() {
         let store = makeStore()
         defer { store.closeAll() }
@@ -94,6 +113,56 @@ struct TerminalTabTests {
 
         #expect(terminal.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
         #expect(store.selectedTerminal?.id == terminal.id)
+    }
+
+    @Test("an open document never sets a standalone console path")
+    func documentFolderDoesNotLeakIntoConsole() throws {
+        let store = makeStore()
+        let url = try makeTempFile("# Doc")
+        defer { try? FileManager.default.removeItem(at: url) }
+        defer { store.closeAll() }
+
+        store.open(url: url)
+        let terminal = store.openTerminalTab()
+
+        #expect(terminal.workUnitID == nil)
+        #expect(terminal.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    @Test("a worktree path stays with its nested console")
+    func worktreePathStaysWithItsNest() {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let workUnitID = UUID()
+        let worktree = FileManager.default.temporaryDirectory
+            .appendingPathComponent("terminal-tests-worktree-\(UUID().uuidString)",
+                                    isDirectory: true)
+
+        let nested = store.openTerminal(in: worktree, workUnitID: workUnitID)
+        let standalone = store.openTerminalTab()
+
+        #expect(nested.workUnitID == workUnitID)
+        #expect(nested.workingDirectory == worktree)
+        #expect(standalone.workUnitID == nil)
+        #expect(standalone.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    @Test("new terminal help follows the home default even with a document open")
+    func helpUsesHomeDefaultWithDocumentOpen() throws {
+        let store = makeStore()
+        let url = try makeTempFile("# Doc")
+        defer { try? FileManager.default.removeItem(at: url) }
+        defer { store.closeAll() }
+        let reviews = FileManager.default.temporaryDirectory
+            .appendingPathComponent("terminal-tests-reviews-\(UUID().uuidString)",
+                                    isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: reviews) }
+        let workUnits = WorkUnitStore(reviewsDirectory: reviews) { _, _ in "" }
+
+        store.open(url: url)
+
+        #expect(store.newTerminalHelp(workUnits: workUnits)
+            == "Open a terminal tab in your home folder")
     }
 
     @Test("closing a terminal with no document open falls back to another terminal")

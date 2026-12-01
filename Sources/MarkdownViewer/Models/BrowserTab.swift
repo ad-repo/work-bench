@@ -9,17 +9,29 @@ struct BrowserTab: Identifiable, Equatable {
     /// The review work unit the browser is nested under, if any; browsers
     /// without one appear as top-level tabs.
     let workUnitID: WorkUnit.ID?
-    /// The tab label: the page title once it loads, or the URL's host until
-    /// then.
-    var title: String
+    /// An optional sidebar tint the user picked for this tab.
+    var colorHex: String?
+    /// The name the user gave this tab, if any; the page title is shown when
+    /// it is nil.
+    var customTitle: String?
+    /// The title the page reports. It keeps updating while a custom name is
+    /// set, so clearing the name shows the current page title.
+    var reportedTitle: String
+
+    /// The tab label: the user's chosen name, or the reported page title.
+    var title: String { customTitle ?? reportedTitle }
 
     init(id: UUID = UUID(),
          url: URL,
          workUnitID: WorkUnit.ID? = nil,
+         colorHex: String? = nil,
+         customTitle: String? = nil,
          title: String? = nil) {
         self.id = id
         self.url = url
         self.workUnitID = workUnitID
-        self.title = title ?? url.host ?? url.absoluteString
+        self.colorHex = colorHex
+        self.customTitle = customTitle
+        self.reportedTitle = title ?? url.host ?? url.absoluteString
     }
 }

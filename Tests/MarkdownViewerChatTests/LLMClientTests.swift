@@ -10,6 +10,11 @@ struct SSEParserTests {
         return lines.flatMap { parser.feed(line: $0) }
     }
 
+    private func collectEvents(_ lines: [String]) -> [LLMClient.StreamEvent] {
+        var parser = SSEParser()
+        return lines.flatMap { parser.feedEvents(line: $0) }
+    }
+
     @Test("deltas are decoded per event")
     func deltas() {
         let chunks = collect([
@@ -22,6 +27,33 @@ struct SSEParserTests {
         ])
 
         #expect(chunks == ["Hello", " world"])
+    }
+
+    @Test("streamed tool calls and finish reasons are decoded")
+    func toolCallEvents() {
+        let events = collectEvents([
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"fetch_url","arguments":"{\"url\":\""}}]}}]}"#,
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"https://example.com\"}"}}]}}]}"#,
+            #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#
+        ])
+
+        #expect(events.count == 3)
+        guard case .toolCallDelta(let index, let id, let name, let arguments) = events[0] else {
+            Issue.record("expected the first tool-call fragment")
+            return
+        }
+        #expect(index == 0)
+        #expect(id == "call_1")
+        #expect(name == "fetch_url")
+        #expect(arguments == #"{"url":""#)
+
+        guard case .toolCallDelta(_, _, _, let tail) = events[1] else {
+            Issue.record("expected the second tool-call fragment")
+            return
+        }
+        #expect(tail == #"https://example.com"}"#)
+
+        #expect(events[2] == .finish("tool_calls"))
     }
 
     @Test("events decode even when the blank separator lines are missing")
@@ -83,6 +115,17 @@ struct SSEParserTests {
 
         #expect(chunks.isEmpty)
     }
+
+    @Test("an oversized split payload is dropped instead of sticking around")
+    func oversizedSplitPayload() {
+        let chunks = collect([
+            "data: {" + String(repeating: "x", count: 200_001),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"fresh\"}}]}",
+            ""
+        ])
+
+        #expect(chunks == ["fresh"])
+    }
 }
 
 @Suite("Turn coalescing")
@@ -122,12 +165,21 @@ struct LLMCoalescingTests {
     func emptyHistory() {
         #expect(LLMClient.coalescing([]).isEmpty)
     }
+
+    @Test("tool turns keep their ids when the history is coalesced")
+    func toolTurnsArePreserved() {
+        let call = LLMClient.ToolCall(id: "call_1", name: "fetch_url", arguments: "{}")
+        let assistant = LLMClient.Turn(role: "assistant", content: "", toolCalls: [call])
+        let tool = LLMClient.Turn(role: "tool", content: "page text", toolCallID: call.id)
+
+        #expect(LLMClient.coalescing([assistant, tool]) == [assistant, tool])
+    }
 }
 
 @Suite("Chat requests")
 struct LLMRequestTests {
 
-    private func request() -> LLMClient.Request {
+    private func request(fetchableURLs: [String] = []) -> LLMClient.Request {
         LLMClient.Request(
             model: "test-model",
             baseURL: "https://api.openai.com/v1",
@@ -137,7 +189,8 @@ struct LLMRequestTests {
                 .init(role: "user", content: "hi"),
                 .init(role: "assistant", content: "hello"),
                 .init(role: "user", content: "again")
-            ]
+            ],
+            fetchableURLs: fetchableURLs
         )
     }
 
@@ -167,6 +220,63 @@ struct LLMRequestTests {
         #expect(messages.first?["role"] as? String == "system")
         #expect(messages.first?["content"] as? String == "Be terse.")
         #expect(messages.last?["content"] as? String == "again")
+    }
+
+    @Test("the fetch tool is advertised only for normalized allowed URLs")
+    func scopedFetchTool() throws {
+        let scoped = request(fetchableURLs: [
+            "https://Example.com",
+            "https://example.com/",
+            "file:///etc/hosts",
+            "not a url"
+        ])
+        #expect(scoped.fetchableURLs == ["https://example.com/"])
+        #expect(request().fetchableURLs.isEmpty)
+
+        let body = try jsonBody(scoped)
+        let tools = try #require(body["tools"] as? [[String: Any]])
+        let function = try #require(tools.first?["function"] as? [String: Any])
+        #expect(tools.count == 1)
+        #expect(function["name"] as? String == LLMClient.fetchToolName)
+        #expect(try jsonBody(request())["tools"] == nil)
+    }
+
+    @Test("URL fragments do not change allowlist identity")
+    func urlFragmentsAreIgnored() {
+        #expect(LLMClient.normalizedURLString("https://example.com/page#notes") ==
+                "https://example.com/page")
+        let scoped = request(fetchableURLs: ["https://example.com/page#notes"])
+        #expect(scoped.fetchableURLs == ["https://example.com/page"])
+    }
+
+    @Test("response bodies stop at the byte limit")
+    func responseByteLimit() async {
+        let bytes = AsyncStream<UInt8> { continuation in
+            for _ in 0..<32 { continuation.yield(0) }
+            continuation.finish()
+        }
+
+        do {
+            _ = try await LiveURLFetcher.collect(bytes, limit: 16)
+            Issue.record("expected the byte limit to be enforced")
+        } catch {
+            #expect(error.localizedDescription == "The page was too large to include in the chat.")
+        }
+    }
+
+    @Test("HTML fetching keeps visible text and drops scripts and styles")
+    func htmlTextExtraction() {
+        let html = Data("""
+        <html><head><script>secret()</script><style>.hidden {}</style></head>
+        <body><h1>Release notes</h1><p>A &amp; B</p></body></html>
+        """.utf8)
+
+        let text = PageTextExtractor.extract(from: html, isHTML: true)
+
+        #expect(text.contains("Release notes"))
+        #expect(text.contains("A & B"))
+        #expect(!text.contains("secret()"))
+        #expect(!text.contains(".hidden"))
     }
 
     @Test("an empty key omits the Authorization header")

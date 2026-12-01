@@ -119,5 +119,49 @@ struct SidebarTerminalRowTests {
         #expect(TabSidebarView.sectionTitle(documentCount: 1, terminalCount: 2, browserCount: 0) == "Open Tabs")
         #expect(TabSidebarView.sectionTitle(documentCount: 0, terminalCount: 0, browserCount: 1) == "Open Tabs")
         #expect(TabSidebarView.sectionTitle(documentCount: 1, terminalCount: 0, browserCount: 2) == "Open Tabs")
+        #expect(TabSidebarView.sectionTitle(documentCount: 0, terminalCount: 0,
+                                            browserCount: 0, fileBrowserCount: 1) == "Open Tabs")
+    }
+
+    @Test("file browser row ids round-trip through the selection identity")
+    func fileBrowserRowIDRoundTrip() {
+        let id = UUID()
+        let rowID = SidebarItem.fileBrowserRowID(for: id)
+
+        #expect(rowID.hasPrefix(SidebarItem.fileBrowserIDPrefix))
+        #expect(SidebarItem.fileBrowserID(fromRowID: rowID) == id)
+        #expect(SidebarItem.fileBrowserID(fromRowID: "/tmp/notes.md") == nil)
+        #expect(SidebarItem.fileBrowserID(fromRowID: SidebarItem.browserRowID(for: id)) == nil)
+        #expect(SidebarItem.browserID(fromRowID: rowID) == nil)
+    }
+
+    @Test("the file browser row exposes the tab like the other pane rows")
+    func fileBrowserAccessors() {
+        let browser = FileBrowserTab(rootURL: URL(fileURLWithPath: "/tmp/project"),
+                                     workUnitID: UUID(),
+                                     title: "project")
+        let item = SidebarItem.fileBrowser(browser)
+
+        #expect(item.fileBrowser?.id == browser.id)
+        #expect(item.document == nil)
+        #expect(item.browser == nil)
+        #expect(item.title == "project")
+        #expect(item.fileName == "project")
+        #expect(item.path == "/tmp/project")
+        #expect(item.labelNames.isEmpty)
+        #expect(item.id == SidebarItem.fileBrowserRowID(for: browser.id))
+    }
+
+    @Test("file browser search matches by title or root path")
+    func fileBrowserSearchMatchesByTitleOrPath() {
+        let repo = FileBrowserTab(rootURL: URL(fileURLWithPath: "/tmp/repo"), title: "repo")
+        let docs = FileBrowserTab(rootURL: URL(fileURLWithPath: "/tmp/docs"), title: "Docs")
+        let browsers = [repo, docs]
+
+        #expect(SidebarItem.fileBrowsers(matchingQuery: "repo", in: browsers) == [repo])
+        #expect(SidebarItem.fileBrowsers(matchingQuery: "DOCS", in: browsers) == [docs])
+        #expect(SidebarItem.fileBrowsers(matchingQuery: "/tmp/repo", in: browsers) == [repo])
+        // File browsers carry no labels, so they only surface for a text query.
+        #expect(SidebarItem.fileBrowsers(matchingQuery: "", in: browsers).isEmpty)
     }
 }

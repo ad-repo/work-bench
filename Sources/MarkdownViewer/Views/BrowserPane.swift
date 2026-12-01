@@ -38,6 +38,11 @@ private struct BrowserPaneContent: View {
     @EnvironmentObject private var store: DocumentStore
     let browser: BrowserTab
     @ObservedObject var session: BrowserSession
+    /// The address field owns its text while focused so a page redirect or a
+    /// title update cannot overwrite what the user is typing.
+    @State private var addressText = ""
+    @FocusState private var isAddressFocused: Bool
+    @State private var addressError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,6 +56,18 @@ private struct BrowserPaneContent: View {
             }
         }
         .frame(minWidth: 380, idealWidth: 720, minHeight: 300)
+        .onAppear { addressText = session.url.absoluteString }
+        .onChange(of: session.url) { _, url in
+            if !isAddressFocused { addressText = url.absoluteString }
+        }
+        .alert("Invalid Address", isPresented: Binding(
+            get: { addressError != nil },
+            set: { if !$0 { addressError = nil } }
+        ), presenting: addressError) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
         .onChange(of: session.loadError) { _, message in
             guard let message else { return }
             // The failure overlay replaces the page without moving focus,
@@ -59,6 +76,20 @@ private struct BrowserPaneContent: View {
             AccessibilityNotification.Announcement(
                 "Couldn't load the page. \(message)").post()
         }
+    }
+
+    /// Navigates from the address field. Invalid input is reported in place
+    /// instead of silently doing nothing or opening a non-web scheme.
+    private func commitAddress() {
+        let input = addressText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        guard let url = BrowserSession.normalizedURL(from: input) else {
+            addressError = "Enter a full http or https address, e.g. https://example.com."
+            return
+        }
+        addressText = url.absoluteString
+        isAddressFocused = false
+        session.load(url)
     }
 
     /// The pane's distinct failure state: a failed load leaves the web
@@ -90,16 +121,24 @@ private struct BrowserPaneContent: View {
         HStack(spacing: 10) {
             Image(systemName: "safari")
                 .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(session.title)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(browser.title)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(session.url.absoluteString)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 4) {
+                    TextField("Website address", text: $addressText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .frame(minWidth: 120, maxWidth: 320)
+                        .focused($isAddressFocused)
+                        .onSubmit(commitAddress)
+                        .accessibilityLabel("Browser address")
+                    Button("Go") { commitAddress() }
+                        .buttonStyle(.borderless)
+                        .disabled(addressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityLabel("Go to address")
+                }
             }
             Spacer()
             Button {
