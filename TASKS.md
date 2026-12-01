@@ -526,3 +526,17 @@
 - [x] Update `TASKS.md`, run `swift build` / `swift test`, rebuild the signed
       `dist` app bundle, and confirm the relaunched app uses it; the user
       confirmed Discuss works again
+
+# MainView Type-Check Timeout Fix
+
+- [x] Break `MainView.body` into small expressions: navigation root,
+      `@ToolbarContentBuilder` toolbar property, and alert groups
+      (`terminalAlerts`, `documentAlerts`, `savedViewAlert`) as helper
+      methods, so no single chain exceeds the type-check budget
+- [x] Document the style rule in AGENTS.md (keep `body` expressions
+      small; extract alert/toolbar chains)
+- [x] Add a regression test covering the cancel paths of every
+      confirmation alert (close, revert, reload, saved view)
+- [x] Run `swift build` / `swift test` — could not run in the sandbox
+      (no Swift toolchain); CI `build-and-test` on macos-26 is the
+      verification evidence

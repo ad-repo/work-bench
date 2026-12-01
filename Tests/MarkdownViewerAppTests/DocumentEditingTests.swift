@@ -181,6 +181,35 @@ struct DocumentEditingTests {
         #expect(store.pendingSavedView == nil)
     }
 
+    @Test("canceling a confirmation alert keeps the document untouched")
+    func cancelingConfirmationAlertsAborts() throws {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let url = try makeFile(name: "note.md", contents: "saved\n")
+        let document = try open(url, in: store)
+        store.edit(document.id, text: "changed\n")
+
+        store.requestCloseDocument(document.id)
+        store.cancelCloseDocument()
+        #expect(store.pendingCloseDocumentID == nil)
+        #expect(store.documents.count == 1)
+
+        store.requestRevert(document.id)
+        store.cancelRevertDocument()
+        #expect(store.pendingRevertDocumentID == nil)
+        #expect(store.selectedDocument?.markdown == "changed\n")
+
+        store.refresh(document.id)
+        store.cancelReloadDocument()
+        #expect(store.pendingReloadDocumentID == nil)
+        #expect(store.selectedDocument?.markdown == "changed\n")
+
+        store.requestOpen(SavedView(name: "Empty", paths: []))
+        store.cancelOpenPendingView()
+        #expect(store.pendingSavedView == nil)
+        #expect(store.documents.count == 1)
+    }
+
     @Test("editor mode is document state")
     func editorModeIsStoredPerDocument() throws {
         let store = makeStore()
