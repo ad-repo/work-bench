@@ -510,3 +510,19 @@
   terminal keeps its name as the shell reports new titles, and clearing the
   name restores the reported title. Names survive a relaunch as well as a
   saved-view round trip.
+
+# Discuss API Key Regression
+
+- [x] Reproduce the failure in the running app: saved key is visible, but a
+      group Discuss send returns OpenAI’s missing-Authorization error
+- [x] Add a regression test that a saved key reaches both document and group
+      Discuss requests
+- [x] Instrument the app-only send path to confirm the Keychain secret is read
+      and attached to `LLMClient.Request.apiKey`
+- [x] Capture the outgoing request against a local endpoint; the Bearer header
+      is present, so the failure came from the long-running stale app process
+- [x] Rebuild and relaunch the signed `dist` app bundle; the same saved key now
+      works for Discuss
+- [x] Update `TASKS.md`, run `swift build` / `swift test`, rebuild the signed
+      `dist` app bundle, and confirm the relaunched app uses it; the user
+      confirmed Discuss works again
