@@ -417,6 +417,7 @@ struct TabSidebarView: View {
     @EnvironmentObject private var savedViews: SavedViewStore
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var chat: ChatStore
+    @EnvironmentObject private var options: ViewOptions
 
     @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
@@ -450,9 +451,10 @@ struct TabSidebarView: View {
             if let id = activeLabelID, let label = labels.label(id: id) {
                 activeFilterBar(label)
             }
-            Divider()
+            ThemedDivider()
             list
         }
+        .background(ThemeChrome.wash(options.currentTheme))
         .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
         .safeAreaInset(edge: .bottom) { bottomBar }
         .sheet(isPresented: $isNewWorkPresented) {
@@ -708,6 +710,7 @@ struct TabSidebarView: View {
             }
         }
         .padding(10)
+        .background(ThemeChrome.barWash(options.currentTheme))
         .background(.bar)
     }
 

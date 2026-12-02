@@ -32,6 +32,7 @@ struct MainView: View {
             }
         }
         .tint(options.currentTheme.map { HexColor.color($0.accent) })
+        .animation(.easeInOut(duration: 0.2), value: options.themeIndex)
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             store.handleDrop(providers: providers)
         }
@@ -205,7 +206,7 @@ struct MainView: View {
     private func documentColumn(for document: OpenDocument) -> some View {
         VStack(spacing: 0) {
             header(for: document)
-            Divider()
+            ThemedDivider()
             if document.editorMode == .source {
                 DocumentSourceEditor(document: document) { text in
                     store.edit(document.id, text: text)
@@ -290,12 +291,14 @@ struct MainView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+        .background(ThemeChrome.barWash(options.currentTheme))
         .background(.bar)
     }
 }
 
 private struct EmptyStateView: View {
     @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var options: ViewOptions
 
     var body: some View {
         VStack(spacing: 16) {
@@ -318,6 +321,7 @@ private struct EmptyStateView: View {
                 .foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ThemeChrome.wash(options.currentTheme))
         .background(Color(nsColor: .textBackgroundColor))
     }
 }

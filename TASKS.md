@@ -526,3 +526,29 @@
 - [x] Update `TASKS.md`, run `swift build` / `swift test`, rebuild the signed
       `dist` app bundle, and confirm the relaunched app uses it; the user
       confirmed Discuss works again
+
+# Themed Chrome
+
+- [x] `ThemeChrome` view helper: translucent washes, bar washes, hairlines and
+      accent derived from the selected `ColorTheme`, falling back to stock
+      system chrome when no theme is selected
+- [x] `ThemedDivider` replaces plain `Divider`s in the document column, sidebar
+      and chat panel so the chrome's lines match the reading pane
+- [x] Sidebar column and bottom bar tinted with the theme wash/bar wash
+- [x] Document header bar wash; chat panel header/transcript/composer washes
+      and accent icon
+- [x] Empty state tinted with the theme wash
+- [x] Chrome cross-fades (0.2 s ease) when the theme cycles
+- [x] Tests: stock fallback with no theme, each chrome color carrying its
+      theme palette entry at the expected strength, and every catalog theme
+      deriving resolvable colors
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 231 tests in 25 suites pass.
+- Manual: cycle the theme with the floating paintbrush button — the sidebar,
+  document header, chat panel and dividers pick up the theme's colors and
+  cross-fade; with the theme reset to follow the system, the chrome is stock.
