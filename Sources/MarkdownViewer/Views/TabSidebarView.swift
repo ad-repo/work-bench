@@ -667,51 +667,83 @@ struct TabSidebarView: View {
         )
     }
 
+    /// The sidebar's bottom bar: the four tab actions in two aligned
+    /// equal-width columns, with the saved-view utilities tucked into a
+    /// right-aligned row underneath when either is available.
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 newMenu
-                Button {
-                    store.presentOpenPanel()
-                } label: {
-                    Label("Open File…", systemImage: "folder")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    store.openTerminalInActiveWorkUnit(workUnits: workUnits)
-                } label: {
-                    Label("New Terminal", systemImage: "terminal")
-                }
-                .buttonStyle(.plain)
-                .help(store.newTerminalHelp(workUnits: workUnits))
+                openFileButton
             }
             HStack(spacing: 8) {
-                Button {
-                    promptForNewView()
-                } label: {
-                    Label("Save View", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.plain)
-                .disabled(store.documents.isEmpty)
-                .help("Save the files in the tab list as a named view")
-                Spacer(minLength: 0)
-                if store.canRestorePreviousView {
-                    Button {
-                        store.requestRestorePreviousView()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restore the tabs from before the last view switch")
-                    .accessibilityLabel("Restore previous view")
-                }
-                savedViewsMenu
+                newTerminalButton
+                saveViewButton
+            }
+            if showsViewUtilities {
+                viewUtilities
             }
         }
         .padding(10)
         .background(ThemeChrome.barWash(options.currentTheme))
         .background(.bar)
+    }
+
+    private var openFileButton: some View {
+        Button {
+            store.presentOpenPanel()
+        } label: {
+            Label("Open File…", systemImage: "folder")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var newTerminalButton: some View {
+        Button {
+            store.openTerminalInActiveWorkUnit(workUnits: workUnits)
+        } label: {
+            Label("New Terminal", systemImage: "terminal")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .help(store.newTerminalHelp(workUnits: workUnits))
+    }
+
+    private var saveViewButton: some View {
+        Button {
+            promptForNewView()
+        } label: {
+            Label("Save View", systemImage: "square.and.arrow.down")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.documents.isEmpty)
+        .help("Save the files in the tab list as a named view")
+    }
+
+    /// Whether either saved-view utility is available to show.
+    private var showsViewUtilities: Bool {
+        store.canRestorePreviousView || !savedViews.views.isEmpty
+    }
+
+    /// The saved-view utilities, right-aligned: restoring the previous view
+    /// and the saved-views menu.
+    private var viewUtilities: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if store.canRestorePreviousView {
+                Button {
+                    store.requestRestorePreviousView()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .buttonStyle(.plain)
+                .help("Restore the tabs from before the last view switch")
+                .accessibilityLabel("Restore previous view")
+            }
+            savedViewsMenu
+        }
     }
 
     /// The "New" button: the entry point for a clone, a pull request review
@@ -725,9 +757,9 @@ struct TabSidebarView: View {
             Button("New Empty Group…") { isNewGroupPresented = true }
         } label: {
             Label("New", systemImage: "plus")
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
         .help("Create a worktree-backed work unit or an empty group for open files")
     }
 

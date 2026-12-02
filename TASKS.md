@@ -552,3 +552,21 @@
 - Manual: cycle the theme with the floating paintbrush button — the sidebar,
   document header, chat panel and dividers pick up the theme's colors and
   cross-fade; with the theme reset to follow the system, the chrome is stock.
+
+# Sidebar Bottom Bar Layout
+
+- [x] The four tab actions (New, Open File…, New Terminal, Save View) sit in
+      two rows of two equal-width, leading-aligned cells so the columns line up
+      instead of mixing hugging and stretching buttons
+- [x] The saved-view utilities (restore previous view, saved-views menu) moved
+      to their own right-aligned row, shown only when either is available
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 231 tests in 25 suites pass.
+- Manual: the bottom-left bar shows a tidy 2×2 grid of actions; the restore
+  and bookmark icons sit right-aligned beneath it and disappear when no saved
+  view can be restored or listed.
