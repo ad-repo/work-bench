@@ -102,32 +102,42 @@ final class WorkUnitStore: ObservableObject {
 
     /// Creates a review work unit for a GitHub PR URL. This is the narrow
     /// entry point for the existing review flow; it parses the URL and hands
-    /// off to the shared worktree creation path.
+    /// off to the shared worktree creation path. A `parentID` nests the unit
+    /// inside a group.
     @discardableResult
-    func createReview(prURLString: String, issueReference: String?) async throws -> WorkUnit {
+    func createReview(prURLString: String,
+                      issueReference: String?,
+                      parentID: WorkUnit.ID? = nil) async throws -> WorkUnit {
         guard let origin = WorkOrigin.pullRequest(prURLString) else {
             throw ReviewError.invalidPullRequestURL
         }
-        return try await createUnit(for: origin, issueReference: issueReference)
+        return try await createUnit(for: origin, issueReference: issueReference, parentID: parentID)
     }
 
     /// Creates a clone work unit for a git repository URL or local path.
+    /// A `parentID` nests the unit inside a group.
     @discardableResult
-    func createClone(repositoryURLString: String, issueReference: String?) async throws -> WorkUnit {
+    func createClone(repositoryURLString: String,
+                     issueReference: String?,
+                     parentID: WorkUnit.ID? = nil) async throws -> WorkUnit {
         guard let origin = WorkOrigin.clone(repositoryURLString) else {
             throw ReviewError.invalidRepositoryURL
         }
-        return try await createUnit(for: origin, issueReference: issueReference)
+        return try await createUnit(for: origin, issueReference: issueReference, parentID: parentID)
     }
 
     /// Creates an empty group that organizes open files without a repository
-    /// or worktree, selects it and persists it with the other groups.
+    /// or worktree, selects it and persists it with the other groups. A
+    /// `parentID` nests the new group inside another one.
     @discardableResult
-    func createGroup(title: String, labelIDs: [UUID] = []) -> WorkUnit {
+    func createGroup(title: String,
+                     labelIDs: [UUID] = [],
+                     parentID: WorkUnit.ID? = nil) -> WorkUnit {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
                             labelIDs: labelIDs,
-                            createdAt: now())
+                            createdAt: now(),
+                            parentID: parentID)
         units.append(unit)
         selectedWorkUnitID = unit.id
         persist()
@@ -174,10 +184,13 @@ final class WorkUnitStore: ObservableObject {
 
     /// Clones `origin`'s repository into a managed folder, checks out a
     /// worktree (the PR head for reviews, `HEAD` for clones), then records and
-    /// selects the unit. Git runs off the main actor so the UI stays
-    /// responsive while the clone runs.
+    /// selects the unit — nested inside `parentID`'s group when one is given.
+    /// Git runs off the main actor so the UI stays responsive while the clone
+    /// runs.
     @discardableResult
-    func createUnit(for origin: WorkOrigin, issueReference: String?) async throws -> WorkUnit {
+    func createUnit(for origin: WorkOrigin,
+                     issueReference: String?,
+                     parentID: WorkUnit.ID? = nil) async throws -> WorkUnit {
         // A unique directory per unit, so the same source can be opened again
         // without colliding with an earlier worktree. Every origin's prefix
         // is a single filesystem-safe component under Reviews (a nested one
@@ -201,7 +214,8 @@ final class WorkUnitStore: ObservableObject {
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
                             title: origin.title,
                             worktreePath: worktree.path,
-                            createdAt: now())
+                            createdAt: now(),
+                            parentID: parentID)
         units.append(unit)
         selectedWorkUnitID = unit.id
         persist()
@@ -307,6 +321,36 @@ final class WorkUnitStore: ObservableObject {
     var activeUnits: [WorkUnit] { units.filter { !$0.isArchived } }
     var archivedUnits: [WorkUnit] { units.filter { $0.isArchived } }
 
+    /// The active units rendered at the sidebar's top level: those with no
+    /// parent, plus those whose parent is gone or archived — the same
+    /// outliving-its-nest fallback tabs use.
+    var topLevelActiveUnits: [WorkUnit] {
+        activeUnits.filter { unit in
+            guard let parentID = unit.parentID else { return true }
+            return units.first { $0.id == parentID }?.isArchived ?? true
+        }
+    }
+
+    /// The active units nested directly under `id`, in record order.
+    func childUnits(of id: WorkUnit.ID) -> [WorkUnit] {
+        activeUnits.filter { $0.parentID == id }
+    }
+
+    /// The tint the nearest colored group at or above `id` carries, if any —
+    /// a nest's color covers everything inside it, nested groups included.
+    /// The hop count bounds the walk so a tampered record with a cycle
+    /// cannot loop forever.
+    func nestColorHex(for id: WorkUnit.ID) -> String? {
+        var current = unit(id)
+        var hops = 0
+        while let candidate = current, hops < units.count {
+            if let colorHex = candidate.colorHex { return colorHex }
+            current = candidate.parentID.flatMap(unit(_:))
+            hops += 1
+        }
+        return nil
+    }
+
     /// Archives the review: it leaves the open list but keeps its worktree
     /// on disk, so the review can be reopened later.
     func archive(_ id: WorkUnit.ID) {
@@ -330,7 +374,8 @@ final class WorkUnitStore: ObservableObject {
     /// The disk removal happens first and throws on failure with the record
     /// and selection intact, so the failure stays visible in the review's
     /// overview and the delete can be retried; the unit's terminals are the
-    /// caller's to close once the removal has succeeded.
+    /// caller's to close once the removal has succeeded. Groups nested
+    /// inside the deleted one move up to its parent, keeping their contents.
     func delete(_ id: WorkUnit.ID) throws {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let unit = units[index]
@@ -347,6 +392,11 @@ final class WorkUnitStore: ObservableObject {
             }
         }
         units.remove(at: index)
+        // Groups nested inside the deleted one move up a level instead of
+        // falling out of the tree.
+        for childIndex in units.indices where units[childIndex].parentID == id {
+            units[childIndex].parentID = unit.parentID
+        }
         if selectedWorkUnitID == id { selectedWorkUnitID = nil }
         persist()
     }

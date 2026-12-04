@@ -460,8 +460,6 @@ struct BrowserTabTests {
 
         #expect(terminal.workUnitID == unit.id)
         #expect(terminal.workingDirectory == unit.worktreeURL)
-        #expect(store.newTerminalHelp(workUnits: workUnits)
-            == "Open a terminal tab in the \(unit.title) worktree")
     }
 
     @Test("a saved session restores each document's work-unit nesting")

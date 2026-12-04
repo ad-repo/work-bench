@@ -4,12 +4,15 @@ import SwiftUI
 
 /// The New menu's sheet for an empty group: a name, optional labels, and no
 /// repository or worktree. Files are added later by dragging them onto the
-/// group in the sidebar.
+/// group's sidebar row. A `parent` nests the new group inside another one.
 struct NewGroupView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var labels: LabelStore
     @EnvironmentObject private var store: DocumentStore
     @Environment(\.dismiss) private var dismiss
+
+    /// The group the new one is nested inside, if any.
+    let parent: WorkUnit?
 
     @State private var title = ""
     @State private var selectedLabelIDs: Set<UUID> = []
@@ -19,6 +22,11 @@ struct NewGroupView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("New Empty Group")
                 .font(.headline)
+            if let parent {
+                Text("The group will be nested inside \(parent.title).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Group Name")
                     .font(.caption)
@@ -78,7 +86,9 @@ struct NewGroupView: View {
         }
         // Creating a group shows its overview, not a previous group's chat.
         store.deselectChat()
-        workUnits.createGroup(title: trimmed, labelIDs: Array(selectedLabelIDs))
+        workUnits.createGroup(title: trimmed,
+                              labelIDs: Array(selectedLabelIDs),
+                              parentID: parent?.id)
         dismiss()
     }
 

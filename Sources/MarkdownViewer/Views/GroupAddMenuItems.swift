@@ -2,57 +2,32 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The “Add” submenu used wherever a group can receive new tabs. Keeping the
-/// label in one view lets the sidebar context menu and overview share it.
-struct GroupAddMenu: View {
-    let unit: WorkUnit
+/// Where a "new tab" action puts its result: inside `unit`'s nest when one
+/// is given, or at the sidebar's top level when nil. Shared by the sidebar's
+/// New menu and a group's Add submenu so both ask for content the same way.
+@MainActor
+enum NewTabActions {
 
-    var body: some View {
-        Menu {
-            GroupAddMenuItems(unit: unit)
-        } label: {
-            Label("Add to Group", systemImage: "plus")
-        }
-    }
-}
-
-/// The actions that add tabs to a group. Empty groups have no worktree, so
-/// each action asks where the content should come from and then nests the new
-/// tab under the group explicitly.
-struct GroupAddMenuItems: View {
-    @EnvironmentObject private var store: DocumentStore
-    let unit: WorkUnit
-
-    var body: some View {
-        Button("Files…") { addFiles() }
-        Button("New Markdown…") { addMarkdown() }
-        Button("Browser Tab…") { addBrowser() }
-        Button("Terminal") { addTerminal() }
-        Button("Folder Browser…") { addFolderBrowser() }
-    }
-
-    private func addFiles() {
-        store.presentOpenPanel(workUnitID: unit.id)
-    }
-
-    private func addMarkdown() {
-        let panel = NSSavePanel()
-        panel.title = "New Markdown in \(unit.title)"
-        panel.nameFieldStringValue = "Untitled.md"
-        panel.allowedContentTypes = [Self.markdownType]
-        panel.prompt = "Create"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try store.openNewMarkdown(at: url, workUnitID: unit.id)
-        } catch {
-            showError(title: "New Markdown", message: error.localizedDescription)
+    /// Opens a terminal: in the unit's worktree when it has one, in the home
+    /// folder when it is an empty group, and top-level with no unit.
+    static func addTerminal(store: DocumentStore, to unit: WorkUnit?) {
+        if let unit {
+            if unit.hasWorktree {
+                store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+            } else {
+                store.openTerminal(inGroup: unit)
+            }
+        } else {
+            store.openTerminalTab()
         }
     }
 
-    private func addBrowser() {
+    /// Asks for a page address and opens a browser tab nested under the unit.
+    static func addBrowser(store: DocumentStore, to unit: WorkUnit?) {
         let alert = NSAlert()
         alert.messageText = "New Browser Tab"
-        alert.informativeText = "Enter the page address to open in \(unit.title)."
+        alert.informativeText = unit.map { "Enter the page address to open in \($0.title)." }
+            ?? "Enter the page address to open."
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Cancel")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
@@ -69,25 +44,49 @@ struct GroupAddMenuItems: View {
                       message: "Enter a full http or https address, e.g. https://example.com.")
             return
         }
-        store.openBrowserTab(url: url, workUnitID: unit.id)
+        store.openBrowserTab(url: url, workUnitID: unit?.id)
     }
 
-    private func addTerminal() {
-        _ = store.openTerminal(inGroup: unit)
+    /// Opens a file browser tab directly — the same browser a clone opens —
+    /// rooted at the unit's worktree when it has one, and at the home folder
+    /// otherwise, mirroring where new terminals open.
+    static func addFileBrowser(store: DocumentStore, to unit: WorkUnit?) {
+        let rootURL: URL
+        if let unit, unit.hasWorktree {
+            rootURL = unit.worktreeURL
+        } else {
+            rootURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+        store.openFileBrowser(rootURL: rootURL, workUnitID: unit?.id)
     }
 
-    private func addFolderBrowser() {
-        let panel = NSOpenPanel()
-        panel.title = "Browse Folder in \(unit.title)"
-        panel.allowsMultipleSelection = false
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.prompt = "Browse"
+    /// Creates a Markdown file: the next free "Untitled" directly in a
+    /// worktree, or a named file wherever the user points a save panel.
+    static func addMarkdown(store: DocumentStore, to unit: WorkUnit?) {
+        if let unit, unit.hasWorktree {
+            do {
+                try store.openNewMarkdown(in: unit.worktreeURL, workUnitID: unit.id)
+            } catch {
+                showError(title: "New Markdown",
+                          message: "The file could not be created in \(unit.worktreePath): "
+                            + error.localizedDescription)
+            }
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = unit.map { "New Markdown in \($0.title)" } ?? "New Markdown"
+        panel.nameFieldStringValue = "Untitled.md"
+        panel.allowedContentTypes = [markdownType]
+        panel.prompt = "Create"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        store.openFileBrowser(rootURL: url, workUnitID: unit.id)
+        do {
+            try store.openNewMarkdown(at: url, workUnitID: unit?.id)
+        } catch {
+            showError(title: "New Markdown", message: error.localizedDescription)
+        }
     }
 
-    private func showError(title: String, message: String) {
+    private static func showError(title: String, message: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
@@ -97,5 +96,61 @@ struct GroupAddMenuItems: View {
 
     private static var markdownType: UTType {
         UTType(filenameExtension: "md") ?? .plainText
+    }
+}
+
+/// The contents of the New menu: every creation action, with new items
+/// landing inside `unit`'s nest (the sidebar's top level when nil). Shared
+/// by the sidebar's New button and an empty group's context menu so both
+/// offer exactly the same actions. The sheet presentations arrive as
+/// closures because only the owning view can present them.
+struct NewMenuItems: View {
+    @EnvironmentObject private var store: DocumentStore
+    /// Where new items land: the group they nest inside, or nil for the
+    /// sidebar's top level.
+    let unit: WorkUnit?
+    let presentNewWork: (NewWorkMode) -> Void
+    let presentNewGroup: () -> Void
+
+    var body: some View {
+        Button("Clone Repository…") { presentNewWork(.clone) }
+        Button("Review Pull Request…") { presentNewWork(.pullRequest) }
+        Divider()
+        Button("New Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
+        Button("New Web Browser…") { NewTabActions.addBrowser(store: store, to: unit) }
+        Button("New File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
+        Button("New Markdown File…") { NewTabActions.addMarkdown(store: store, to: unit) }
+        Divider()
+        Button("New Empty Group…") { presentNewGroup() }
+    }
+}
+
+/// The “Add” submenu used wherever a group can receive new tabs. Keeping the
+/// label in one view lets the sidebar context menu and overview share it.
+struct GroupAddMenu: View {
+    let unit: WorkUnit
+
+    var body: some View {
+        Menu {
+            GroupAddMenuItems(unit: unit)
+        } label: {
+            Label("Add to Group", systemImage: "plus")
+        }
+    }
+}
+
+/// The actions that add tabs to a group from the group overview's Add
+/// submenu. The sidebar's New menu and context menu share the same actions
+/// through `NewMenuItems`.
+struct GroupAddMenuItems: View {
+    @EnvironmentObject private var store: DocumentStore
+    let unit: WorkUnit
+
+    var body: some View {
+        Button("Files…") { store.presentOpenPanel(workUnitID: unit.id) }
+        Button("New Markdown…") { NewTabActions.addMarkdown(store: store, to: unit) }
+        Button("Browser Tab…") { NewTabActions.addBrowser(store: store, to: unit) }
+        Button("Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
+        Button("File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
     }
 }

@@ -92,6 +92,10 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// Label IDs attached to this group, independent of the labels on its
     /// files. Missing in records saved before group labels existed.
     var labelIDs: [UUID]
+    /// The group this group is nested under, if any; groups without one
+    /// render at the sidebar's top level. Missing in records saved before
+    /// nested groups existed.
+    var parentID: WorkUnit.ID?
     /// An optional sidebar tint the user picked for this group.
     var colorHex: String?
     /// When the group was created.
@@ -109,7 +113,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
          createdAt: Date = Date(),
-         archivedAt: Date? = nil) {
+         archivedAt: Date? = nil,
+         parentID: WorkUnit.ID? = nil) {
         self.id = id
         self.sourceURL = sourceURL
         self.kind = kind
@@ -120,6 +125,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.colorHex = colorHex
         self.createdAt = createdAt
         self.archivedAt = archivedAt
+        self.parentID = parentID
     }
 
     /// Creates an empty grouping with no repository, worktree or panes.
@@ -127,7 +133,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          title: String,
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
-         createdAt: Date = Date()) {
+         createdAt: Date = Date(),
+         parentID: WorkUnit.ID? = nil) {
         self.init(id: id,
                   sourceURL: Self.emptySourceURL,
                   kind: .group,
@@ -135,7 +142,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
                   worktreePath: "",
                   labelIDs: labelIDs,
                   colorHex: colorHex,
-                  createdAt: createdAt)
+                  createdAt: createdAt,
+                  parentID: parentID)
     }
 
     /// Reads records saved before clone and empty groups existed: they are all
@@ -150,6 +158,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
         labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
         colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
+        parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
@@ -163,6 +172,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case worktreePath
         case labelIDs
         case colorHex
+        case parentID
         case createdAt
         case archivedAt
     }

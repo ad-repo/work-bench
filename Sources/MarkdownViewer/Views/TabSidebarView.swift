@@ -300,36 +300,41 @@ enum SidebarItem: Identifiable {
         }
     }
 
-    /// The work unit this tab is nested under, if any.
+    /// The work unit this tab is nested under, if any. For a group row it is
+    /// the group's own parent, so nested groups resolve their nest the same
+    /// way tabs do.
     var nestedWorkUnitID: WorkUnit.ID? {
         switch self {
         case .open(let document, _): return document.workUnitID
         case .terminal(let terminal): return terminal.workUnitID
         case .browser(let browser): return browser.workUnitID
         case .fileBrowser(let browser): return browser.workUnitID
-        case .workUnit, .groupChat, .result: return nil
+        case .workUnit(let unit), .groupChat(let unit): return unit.parentID
+        case .result: return nil
         }
     }
 
     /// The tint the row actually shows. A group color covers every tab in its
-    /// nest, so a nested tab prefers it over the color on the tab itself.
+    /// nest — nested groups included — so a nested row prefers its own color,
+    /// then the nearest colored ancestor, over anything further out.
     @MainActor
     func resolvedColorHex(workUnits: WorkUnitStore) -> String? {
-        if let unit = workUnit ?? groupChatUnit { return unit.colorHex }
-        if let id = nestedWorkUnitID, let groupColor = workUnits.unit(id)?.colorHex {
+        if let hex = (workUnit ?? groupChatUnit)?.colorHex { return hex }
+        if let id = nestedWorkUnitID, let groupColor = workUnits.nestColorHex(for: id) {
             return groupColor
         }
         return colorHex
     }
 
-    /// Nested tabs cannot set an individual color while their nest has one;
-    /// the nest owns the color for all of its tabs. Top-level tabs and tabs in
-    /// an uncolored nest remain individually colorable.
+    /// Nested rows cannot set an individual color while an ancestor in their
+    /// nest has one; the nest owns the color for everything inside it.
+    /// Top-level tabs and tabs in an uncolored nest remain individually
+    /// colorable.
     @MainActor
     func canEditColor(workUnits: WorkUnitStore) -> Bool {
         guard canSetColor else { return false }
         guard let id = nestedWorkUnitID else { return true }
-        return workUnits.unit(id)?.colorHex == nil
+        return workUnits.nestColorHex(for: id) == nil
     }
 
     /// The palette name matching this row's own color, for VoiceOver; custom
@@ -417,6 +422,7 @@ struct TabSidebarView: View {
     @EnvironmentObject private var savedViews: SavedViewStore
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var chat: ChatStore
+    @EnvironmentObject private var options: ViewOptions
 
     @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
@@ -428,7 +434,11 @@ struct TabSidebarView: View {
     @State private var collapsedUnitIDs: Set<WorkUnit.ID> = []
     @State private var isNewWorkPresented = false
     @State private var newWorkMode: NewWorkMode = .pullRequest
+    /// The group the New Work sheet's unit is nested inside, if any.
+    @State private var newWorkParent: WorkUnit?
     @State private var isNewGroupPresented = false
+    /// The group the New Empty Group sheet nests inside, if any.
+    @State private var newGroupParent: WorkUnit?
     /// The group a dragged file is hovering over, for visible drop feedback.
     @State private var dropTargetUnitID: WorkUnit.ID?
     /// Which row's title is being edited inline, shared by the double-click
@@ -452,14 +462,19 @@ struct TabSidebarView: View {
             }
             Divider()
             list
+            // The bar is a plain element below the list, not a
+            // `safeAreaInset` overlay: overlaying it left stale "ghost"
+            // copies of the list's last row floating above the bar when the
+            // bar's height changed, which no store action could clear.
+            Divider()
+            bottomBar
         }
         .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
-        .safeAreaInset(edge: .bottom) { bottomBar }
         .sheet(isPresented: $isNewWorkPresented) {
-            NewWorkView(initialMode: newWorkMode)
+            NewWorkView(initialMode: newWorkMode, parent: newWorkParent)
         }
         .sheet(isPresented: $isNewGroupPresented) {
-            NewGroupView()
+            NewGroupView(parent: newGroupParent)
         }
     }
 
@@ -544,7 +559,7 @@ struct TabSidebarView: View {
                                    onFilterLabel: filterByLabel)
                             .tag(item.id)
                             .contextMenu {
-                                SidebarContextMenu(item: item, renaming: renaming)
+                                sidebarContextMenu(for: item)
                             }
                     }
                 }
@@ -552,8 +567,9 @@ struct TabSidebarView: View {
                 Section(sectionTitle) {
                     // Each review is a nested world: its documents,
                     // terminals and browsers sit under it in the tree, one
-                    // disclosure group per work unit.
-                    ForEach(workUnits.activeUnits) { unit in
+                    // disclosure group per work unit. Groups can hold other
+                    // groups, so the rows render recursively.
+                    ForEach(workUnits.topLevelActiveUnits) { unit in
                         workUnitRow(unit)
                     }
                     ForEach(openItems) { item in
@@ -562,14 +578,17 @@ struct TabSidebarView: View {
                                    onFilterLabel: filterByLabel)
                             .tag(item.id)
                             .contextMenu {
-                                SidebarContextMenu(item: item, renaming: renaming)
+                                sidebarContextMenu(for: item)
                             }
                     }
                 }
                 if !workUnits.archivedUnits.isEmpty {
                     Section("Archived Work Units") {
                         ForEach(workUnits.archivedUnits) { unit in
-                            workUnitRow(unit)
+                            // Archived rows keep their tabs but not their
+                            // child groups: those fall back to the top-level
+                            // active list above.
+                            workUnitRow(unit, includesChildUnits: false)
                         }
                     }
                 }
@@ -579,14 +598,20 @@ struct TabSidebarView: View {
     }
 
     /// A work unit row: a disclosure group whose children are the unit's
-    /// documents, terminals and browser tabs, and whose label offers another
-    /// terminal in the worktree.
-    private func workUnitRow(_ unit: WorkUnit) -> some View {
+    /// nested groups, documents, terminals and browser tabs, and whose label
+    /// offers another terminal in the worktree. The return type is erased
+    /// because the row renders itself recursively for nested groups.
+    private func workUnitRow(_ unit: WorkUnit, includesChildUnits: Bool = true) -> AnyView {
         let dropTarget = Binding(
             get: { dropTargetUnitID == unit.id },
             set: { dropTargetUnitID = $0 ? unit.id : nil }
         )
-        return DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
+        return AnyView(DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
+            if includesChildUnits {
+                ForEach(workUnits.childUnits(of: unit.id)) { child in
+                    workUnitRow(child)
+                }
+            }
             SidebarRow(item: .groupChat(unit),
                        renaming: renaming,
                        onFilterLabel: filterByLabel)
@@ -597,8 +622,7 @@ struct TabSidebarView: View {
                            onFilterLabel: filterByLabel)
                     .tag(document.url.path)
                     .contextMenu {
-                        SidebarContextMenu(item: documentItem(document),
-                                           renaming: renaming)
+                        sidebarContextMenu(for: documentItem(document))
                     }
             }
             ForEach(store.terminals(inWorkUnit: unit.id)) { terminal in
@@ -607,8 +631,7 @@ struct TabSidebarView: View {
                            onFilterLabel: filterByLabel)
                     .tag(SidebarItem.terminalRowID(for: terminal.id))
                     .contextMenu {
-                        SidebarContextMenu(item: .terminal(terminal),
-                                           renaming: renaming)
+                        sidebarContextMenu(for: .terminal(terminal))
                     }
             }
             ForEach(store.browsers(inWorkUnit: unit.id)) { browser in
@@ -617,8 +640,7 @@ struct TabSidebarView: View {
                            onFilterLabel: filterByLabel)
                     .tag(SidebarItem.browserRowID(for: browser.id))
                     .contextMenu {
-                        SidebarContextMenu(item: .browser(browser),
-                                           renaming: renaming)
+                        sidebarContextMenu(for: .browser(browser))
                     }
             }
             ForEach(store.fileBrowsers(inWorkUnit: unit.id)) { browser in
@@ -627,8 +649,7 @@ struct TabSidebarView: View {
                            onFilterLabel: filterByLabel)
                     .tag(SidebarItem.fileBrowserRowID(for: browser.id))
                     .contextMenu {
-                        SidebarContextMenu(item: .fileBrowser(browser),
-                                           renaming: renaming)
+                        sidebarContextMenu(for: .fileBrowser(browser))
                     }
             }
         } label: {
@@ -638,17 +659,27 @@ struct TabSidebarView: View {
         }
         .tag(SidebarItem.workUnitRowID(for: unit.id))
         .contextMenu {
-            SidebarContextMenu(item: .workUnit(unit), renaming: renaming)
+            sidebarContextMenu(for: .workUnit(unit))
         }
         .onDrop(of: [.fileURL], isTargeted: dropTarget) { providers in
             store.moveDroppedFiles(providers, to: unit.id)
-        }
+        })
     }
 
     /// A document's sidebar item, with its label names — shared by the
     /// top-level and nested rows.
     private func documentItem(_ document: OpenDocument) -> SidebarItem {
         .open(document, labels.labels(containing: document.url.path).map(\.name).sorted())
+    }
+
+    /// The context menu shared by every sidebar row, wired to the sheet
+    /// presentations behind the New menu so a group's right-click New items
+    /// open the same sheets the New button's do.
+    private func sidebarContextMenu(for item: SidebarItem) -> SidebarContextMenu {
+        SidebarContextMenu(item: item,
+                           renaming: renaming,
+                           onPresentNewWork: { mode, unit in presentNewWork(mode, in: unit) },
+                           onPresentNewGroup: { unit in presentNewGroup(in: unit) })
     }
 
     /// The expansion binding for a work unit's nested contents.
@@ -665,72 +696,97 @@ struct TabSidebarView: View {
         )
     }
 
+    /// The sidebar's bottom bar: the New and Open File actions in one row,
+    /// with Save View and the saved-view utilities underneath.
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 newMenu
-                Button {
-                    store.presentOpenPanel()
-                } label: {
-                    Label("Open File…", systemImage: "folder")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    store.openTerminalInActiveWorkUnit(workUnits: workUnits)
-                } label: {
-                    Label("New Terminal", systemImage: "terminal")
-                }
-                .buttonStyle(.plain)
-                .help(store.newTerminalHelp(workUnits: workUnits))
+                openFileButton
             }
             HStack(spacing: 8) {
-                Button {
-                    promptForNewView()
-                } label: {
-                    Label("Save View", systemImage: "square.and.arrow.down")
+                saveViewButton
+                if showsViewUtilities {
+                    viewUtilities
                 }
-                .buttonStyle(.plain)
-                .disabled(store.documents.isEmpty)
-                .help("Save the files in the tab list as a named view")
-                Spacer(minLength: 0)
-                if store.canRestorePreviousView {
-                    Button {
-                        store.requestRestorePreviousView()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restore the tabs from before the last view switch")
-                    .accessibilityLabel("Restore previous view")
-                }
-                savedViewsMenu
             }
         }
         .padding(10)
         .background(.bar)
     }
 
-    /// The "New" button: the entry point for a clone, a pull request review
-    /// or an empty group. Clone and review open panes in a worktree; a group
-    /// starts empty and collects files dropped onto its sidebar row.
-    private var newMenu: some View {
-        Menu {
-            Button("Clone Repository…") { presentNewWork(.clone) }
-            Button("Review Pull Request…") { presentNewWork(.pullRequest) }
-            Divider()
-            Button("New Empty Group…") { isNewGroupPresented = true }
+    private var openFileButton: some View {
+        Button {
+            store.presentOpenPanel()
         } label: {
-            Label("New", systemImage: "plus")
+            Label("Open File…", systemImage: "folder")
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Create a worktree-backed work unit or an empty group for open files")
+        .buttonStyle(.plain)
     }
 
-    private func presentNewWork(_ mode: NewWorkMode) {
+    private var saveViewButton: some View {
+        Button {
+            promptForNewView()
+        } label: {
+            Label("Save View", systemImage: "square.and.arrow.down")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.documents.isEmpty)
+        .help("Save the files in the tab list as a named view")
+    }
+
+    /// Whether either saved-view utility is available to show.
+    private var showsViewUtilities: Bool {
+        store.canRestorePreviousView || !savedViews.views.isEmpty
+    }
+
+    /// The saved-view utilities, right-aligned: restoring the previous view
+    /// and the saved-views menu.
+    private var viewUtilities: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if store.canRestorePreviousView {
+                Button {
+                    store.requestRestorePreviousView()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .buttonStyle(.plain)
+                .help("Restore the tabs from before the last view switch")
+                .accessibilityLabel("Restore previous view")
+            }
+            savedViewsMenu
+        }
+    }
+
+    /// The "New" button: the entry point for every creation action. Its items
+    /// open inside the highlighted row's group — at the level the highlight
+    /// is at — through the same `NewMenuItems` a group's context menu uses.
+    private var newMenu: some View {
+        let unit = highlightedWorkUnit(store: store, workUnits: workUnits)
+        return Menu {
+            NewMenuItems(unit: unit,
+                         presentNewWork: { presentNewWork($0, in: unit) },
+                         presentNewGroup: { presentNewGroup(in: unit) })
+        } label: {
+            Label("New", systemImage: "plus")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .menuStyle(.borderlessButton)
+        .help("Create a worktree-backed work unit, a new tab, or an empty group")
+    }
+
+    private func presentNewWork(_ mode: NewWorkMode, in unit: WorkUnit?) {
         newWorkMode = mode
+        newWorkParent = unit
         isNewWorkPresented = true
+    }
+
+    private func presentNewGroup(in unit: WorkUnit?) {
+        newGroupParent = unit
+        isNewGroupPresented = true
     }
 
     /// The banner shown when saved reviews could not be read: the reviews
@@ -937,6 +993,23 @@ struct TabSidebarView: View {
         activeLabelID = label.id
         query = ""
     }
+}
+
+/// The work unit whose nest the sidebar's highlighted row sits in: the
+/// selected group or its Discuss row itself, or the group owning the selected
+/// terminal, web browser, file browser or document. The New menu opens its
+/// new items inside this unit — at the level the highlight is at — and
+/// returns nil for a top-level highlight, so those items open at the top
+/// level too.
+@MainActor
+func highlightedWorkUnit(store: DocumentStore, workUnits: WorkUnitStore) -> WorkUnit? {
+    let id = store.selectedChatWorkUnitID
+        ?? workUnits.selectedWorkUnitID
+        ?? store.selectedTerminal?.workUnitID
+        ?? store.selectedBrowser?.workUnitID
+        ?? store.selectedFileBrowser?.workUnitID
+        ?? store.selectedDocument?.workUnitID
+    return id.flatMap { workUnits.unit($0) }
 }
 
 /// Which sidebar row's title is being edited inline. The row draws the text
@@ -1500,6 +1573,11 @@ private struct SidebarContextMenu: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     let item: SidebarItem
     let renaming: SidebarTitleRenaming
+    /// Presents the New Work sheet with the created unit nested inside the
+    /// group whose menu was opened — the same sheet the New button shows.
+    let onPresentNewWork: (NewWorkMode, WorkUnit) -> Void
+    /// Presents the New Empty Group sheet nested inside that group.
+    let onPresentNewGroup: (WorkUnit) -> Void
 
     var body: some View {
         Group {
@@ -1531,14 +1609,18 @@ private struct SidebarContextMenu: View {
             }
         }
         if actions.showsGroupAdd {
-            GroupAddMenuItems(unit: unit)
+            // The same New menu the bottom bar's button shows, with every
+            // item opening inside this group.
+            NewMenuItems(unit: unit,
+                         presentNewWork: { onPresentNewWork($0, unit) },
+                         presentNewGroup: { onPresentNewGroup(unit) })
         }
         if actions.showsWorktreeActions {
             Button("New Terminal in Worktree") {
                 store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
             }
             Button("New Markdown in Worktree") {
-                openNewMarkdown(in: unit)
+                NewTabActions.addMarkdown(store: store, to: unit)
             }
             if actions.showsOpenSource {
                 Button("New Browser in Worktree") {
@@ -1663,22 +1745,9 @@ private struct SidebarContextMenu: View {
         if store.selectedChatWorkUnitID == unit.id {
             store.deselectChat()
         }
-        store.unnestDocuments(inWorkUnit: unit.id)
-    }
-
-    /// Creates the unit's next "Untitled" Markdown file; a failure (e.g.
-    /// the worktree was removed) is reported, not swallowed — the user
-    /// asked for a file and got none.
-    private func openNewMarkdown(in unit: WorkUnit) {
-        do {
-            try store.openNewMarkdown(in: unit.worktreeURL, workUnitID: unit.id)
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "New Markdown File"
-            alert.informativeText = "The file could not be created in \(unit.worktreePath): \(error.localizedDescription)"
-            alert.addButton(withTitle: "OK")
-            alert.runModal()
-        }
+        // Documents land in the deleted group's parent — the top level when
+        // it had none — mirroring how nested groups move up a level.
+        store.unnestDocuments(inWorkUnit: unit.id, to: unit.parentID)
     }
 }
 

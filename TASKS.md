@@ -540,3 +540,63 @@
 - [x] Run `swift build` / `swift test` — could not run in the sandbox
       (no Swift toolchain); CI `build-and-test` on macos-26 is the
       verification evidence
+# New Menu, Nested Groups, Source Editor Fix
+
+- [x] The sidebar New menu now holds every creation action — clone repository,
+      review pull request, terminal, web browser, file browser, markdown file
+      and empty group — and the standalone New Terminal button is gone; Save
+      View and the saved-view utilities share the second bar row
+- [x] New items open at the level the highlighted sidebar row sits in: inside
+      the highlighted group (or the group owning the highlighted tab), or at
+      the top level with no group highlighted (`highlightedWorkUnit`)
+- [x] Groups can nest inside groups: `WorkUnit.parentID` persists, the sidebar
+      renders the tree recursively, New Empty Group nests inside the
+      highlighted group, deleting a group moves its children and documents up
+      to its parent, and a group whose parent is gone or archived falls back
+      to the top level
+- [x] A nest color now covers tabs in nested groups too: `nestColorHex(for:)`
+      walks ancestors, and rows inside a colored ancestor cannot set their own
+- [x] The tab-creation flows moved into `NewTabActions`, shared by the New
+      menu and a group's Add submenu instead of two implementations
+- [x] The markdown source editor is a plain `NSTextView` wrapper that replaces
+      the text only when it differs from what is on screen — SwiftUI's
+      `TextEditor` reset its cursor to the end on every store update mid-typing,
+      which made mid-line edits impossible
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — all suites pass.
+- Manual: the bottom-left New menu lists all six items plus New Empty Group;
+  there is no separate New Terminal link. Highlighting a group (or a tab in
+  it) and choosing New Terminal/Markdown File nests the new tab in that group;
+  with a top-level tab highlighted they open at the top level. Highlighting a
+  group and creating an empty group nests it inside. In a source tab, typing
+  and editing mid-line keeps the cursor where it is.
+
+# Group Context Menu Uses the New Menu
+
+- [x] An empty group's right-click menu offers the same items as the
+      bottom-left New menu — clone repository, review pull request, terminal,
+      web browser, file browser, markdown file and new empty group — replacing
+      the old "Add to Group" submenu; every item opens inside that group
+- [x] The menu contents live in one shared `NewMenuItems` view used by both
+      the New button and the group context menu, with the sheet presentations
+      passed in as closures from the sidebar
+- [x] Clone and review units can now nest inside a group
+      (`createReview`/`createClone`/`createUnit` take a `parentID`), so the
+      wizard's caption says where the unit will land; the bottom-bar New menu
+      passes the highlighted group the same way
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 233 tests in 25 suites pass (plus 62 kit and 27 chat).
+- Manual: right-click an empty group — the menu shows the same items as the
+  New button; Clone Repository… from there nests the new work unit inside the
+  group, and New Empty Group… nests a group inside it.
+

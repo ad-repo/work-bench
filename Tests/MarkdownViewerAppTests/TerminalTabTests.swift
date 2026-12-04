@@ -147,24 +147,6 @@ struct TerminalTabTests {
         #expect(standalone.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
     }
 
-    @Test("new terminal help follows the home default even with a document open")
-    func helpUsesHomeDefaultWithDocumentOpen() throws {
-        let store = makeStore()
-        let url = try makeTempFile("# Doc")
-        defer { try? FileManager.default.removeItem(at: url) }
-        defer { store.closeAll() }
-        let reviews = FileManager.default.temporaryDirectory
-            .appendingPathComponent("terminal-tests-reviews-\(UUID().uuidString)",
-                                    isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: reviews) }
-        let workUnits = WorkUnitStore(reviewsDirectory: reviews) { _, _ in "" }
-
-        store.open(url: url)
-
-        #expect(store.newTerminalHelp(workUnits: workUnits)
-            == "Open a terminal tab in your home folder")
-    }
-
     @Test("closing a terminal with no document open falls back to another terminal")
     func fallbackToSiblingTerminal() {
         let store = makeStore()
