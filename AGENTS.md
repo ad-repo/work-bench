@@ -53,6 +53,10 @@ targets: `MarkdownViewerKitTests`, `MarkdownViewerChatTests`,
   multiple views.
 - **Extract shared view helpers** instead of duplicating view-modifier
   blocks between branches.
+- **Keep SwiftUI `body` expressions small.** Extract alert and toolbar
+  modifier chains into computed properties or helper methods — one
+  oversized `MainView.body` chain exceeded the compiler's type-check
+  budget on CI's newest Xcode and broke the build (issue #30).
 
 ## Code style
 

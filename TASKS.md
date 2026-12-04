@@ -755,3 +755,23 @@
   the window titled "work-bench"; `scripts/make-app.sh` produces
   `dist/work-bench.app`. Note the renamed bundle id and executable mean
   previously saved preferences under the old names are not picked up.
+
+# Post-Union MainView Structure and Alert-Cancel Coverage Restore
+
+- [x] Restore the broken-up `MainView.body` structure from #32
+      (navigationRoot / toolbarContent / terminalAlerts /
+      documentAlerts / savedViewAlert): #34's rename landed the union's
+      single-chain MainView, which re-triggered the issue #30
+      type-check timeout and left main's CI red
+- [x] Restore the alert-cancel regression test (close, revert, reload,
+      saved view) that #34's tree dropped from DocumentEditingTests
+- [x] Restore the "keep SwiftUI body expressions small" AGENTS.md rule
+      that #34's AGENTS.md edit dropped
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes.
+- `swift test` — 331 tests pass across all three targets
+  (242 app / 26 suites, 62 kit / 6, 27 chat / 5).
+- CI `build-and-test` on this branch is green where main is red.
