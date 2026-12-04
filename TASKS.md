@@ -594,3 +594,22 @@
 - Manual: open the `textformat.size` toolbar menu — Color Theme sits under the
   text-size buttons; picking a theme retints the chrome, and "Match System"
   resets it.
+
+# Sidebar Ghost Row Fix
+
+- [x] The sidebar bottom bar moved from a `safeAreaInset` overlay to a plain
+      element below the list, with a themed divider between them. The overlay
+      left stale "ghost" copies of the list's last row floating above the bar
+      (a browser nested in a group rendered twice, the copy uncloseable) when
+      the bar's height changed; as a normal element the list relayouts through
+      the standard frame path
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 232 tests in 25 suites pass.
+- Manual: with two expanded groups whose last item is a browser, switching
+  saved views (which toggles the utilities row) no longer leaves a floating
+  ghost of the browser row above the bottom bar.

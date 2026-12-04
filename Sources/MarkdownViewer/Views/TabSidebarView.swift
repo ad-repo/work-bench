@@ -453,10 +453,15 @@ struct TabSidebarView: View {
             }
             ThemedDivider()
             list
+            // The bar is a plain element below the list, not a
+            // `safeAreaInset` overlay: overlaying it left stale "ghost"
+            // copies of the list's last row floating above the bar when the
+            // bar's height changed, which no store action could clear.
+            ThemedDivider()
+            bottomBar
         }
         .background(ThemeChrome.wash(options.currentTheme))
         .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
-        .safeAreaInset(edge: .bottom) { bottomBar }
         .sheet(isPresented: $isNewWorkPresented) {
             NewWorkView(initialMode: newWorkMode)
         }
