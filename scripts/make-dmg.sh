@@ -20,7 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="markdown-viewer-with-tabs"
+APP_NAME="work-bench"
 APP="$ROOT/dist/$APP_NAME.app"
 
 NOTARY_PROFILE="${NOTARY_PROFILE:-nullplayer}"

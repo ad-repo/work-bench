@@ -527,19 +527,93 @@
       `dist` app bundle, and confirm the relaunched app uses it; the user
       confirmed Discuss works again
 
-# MainView Type-Check Timeout Fix
+# Themed Chrome
 
-- [x] Break `MainView.body` into small expressions: navigation root,
-      `@ToolbarContentBuilder` toolbar property, and alert groups
-      (`terminalAlerts`, `documentAlerts`, `savedViewAlert`) as helper
-      methods, so no single chain exceeds the type-check budget
-- [x] Document the style rule in AGENTS.md (keep `body` expressions
-      small; extract alert/toolbar chains)
-- [x] Add a regression test covering the cancel paths of every
-      confirmation alert (close, revert, reload, saved view)
-- [x] Run `swift build` / `swift test` — could not run in the sandbox
-      (no Swift toolchain); CI `build-and-test` on macos-26 is the
-      verification evidence
+- [x] `ThemeChrome` view helper: translucent washes, bar washes, hairlines and
+      accent derived from the selected `ColorTheme`, falling back to stock
+      system chrome when no theme is selected
+- [x] `ThemedDivider` replaces plain `Divider`s in the document column, sidebar
+      and chat panel so the chrome's lines match the reading pane
+- [x] Sidebar column and bottom bar tinted with the theme wash/bar wash
+- [x] Document header bar wash; chat panel header/transcript/composer washes
+      and accent icon
+- [x] Empty state tinted with the theme wash
+- [x] Chrome cross-fades (0.2 s ease) when the theme cycles
+- [x] Tests: stock fallback with no theme, each chrome color carrying its
+      theme palette entry at the expected strength, and every catalog theme
+      deriving resolvable colors
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 231 tests in 25 suites pass.
+- Manual: cycle the theme with the floating paintbrush button — the sidebar,
+  document header, chat panel and dividers pick up the theme's colors and
+  cross-fade; with the theme reset to follow the system, the chrome is stock.
+
+# Sidebar Bottom Bar Layout
+
+- [x] The four tab actions (New, Open File…, New Terminal, Save View) sit in
+      two rows of two equal-width, leading-aligned cells so the columns line up
+      instead of mixing hugging and stretching buttons
+- [x] The saved-view utilities (restore previous view, saved-views menu) moved
+      to their own right-aligned row, shown only when either is available
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 231 tests in 25 suites pass.
+- Manual: the bottom-left bar shows a tidy 2×2 grid of actions; the restore
+  and bookmark icons sit right-aligned beneath it and disappear when no saved
+  view can be restored or listed.
+
+# Color Theme Picker in View Options
+
+- [x] Theme selection moved from the floating paintbrush button — which only
+      appeared over a document in preview mode — into the View Options menu
+      next to the text-size controls, so it is reachable from every pane
+- [x] The picker lists every catalog theme with an accent swatch, plus a
+      "Match System" entry that returns to the system light/dark look (the
+      cycle button had no way back once a theme was chosen)
+- [x] Swatches are real `CGImage` circles drawn in sRGB with a hairline ring —
+      menus render template icons without color, so symbol icons showed no
+      color; a test checks the swatch's raw pixels against the theme accent
+- [x] Removed the floating `ThemeCycleButton` and the now-unused
+      `ViewOptions.nextTheme`/`cycleTheme()` cycling API
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 232 tests in 25 suites pass.
+- Manual: open the `textformat.size` toolbar menu — Color Theme sits under the
+  text-size buttons; picking a theme retints the chrome, and "Match System"
+  resets it.
+
+# Sidebar Ghost Row Fix
+
+- [x] The sidebar bottom bar moved from a `safeAreaInset` overlay to a plain
+      element below the list, with a themed divider between them. The overlay
+      left stale "ghost" copies of the list's last row floating above the bar
+      (a browser nested in a group rendered twice, the copy uncloseable) when
+      the bar's height changed; as a normal element the list relayouts through
+      the standard frame path
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 232 tests in 25 suites pass.
+- Manual: with two expanded groups whose last item is a browser, switching
+  saved views (which toggles the utilities row) no longer leaves a floating
+  ghost of the browser row above the bottom bar.
+
 # New Menu, Nested Groups, Source Editor Fix
 
 - [x] The sidebar New menu now holds every creation action — clone repository,
@@ -568,7 +642,7 @@
 
 - `swift build` — passes (the pre-existing `DocumentStore.swift:131`
   main-actor warning remains).
-- `swift test` — all suites pass.
+- `swift test` — 237 tests in 26 suites pass.
 - Manual: the bottom-left New menu lists all six items plus New Empty Group;
   there is no separate New Terminal link. Highlighting a group (or a tab in
   it) and choosing New Terminal/Markdown File nests the new tab in that group;
@@ -595,8 +669,89 @@
 
 - `swift build` — passes (the pre-existing `DocumentStore.swift:131`
   main-actor warning remains).
-- `swift test` — 233 tests in 25 suites pass (plus 62 kit and 27 chat).
+- `swift test` — 239 tests in 26 suites pass.
 - Manual: right-click an empty group — the menu shows the same items as the
   New button; Clone Repository… from there nests the new work unit inside the
   group, and New Empty Group… nests a group inside it.
 
+# Whole-UI Color Theme
+
+- [x] A selected theme now paints the whole UI with its coordinated palette
+      instead of translucent washes over grey system chrome:
+      `ThemeChrome` derives opaque surfaces (theme background for panels,
+      theme surface for bars and field fills, theme border for dividers) and
+      a chrome text color (theme foreground) alongside the existing accent
+- [x] `.themedChrome()` applies the theme's text color across a chrome
+      container, so labels and derived secondary/tertiary styles follow the
+      palette; grey `Color.secondary` icon fallbacks switched to the
+      hierarchical `.secondary` style so they derive too
+- [x] Applied to every chrome surface: sidebar (list material hidden while
+      themed), chat panel (header, transcript, composer), document header and
+      empty state, review overview, file browser (list fill hidden while
+      themed), terminal and browser header bars
+- [x] The source editor's `NSTextView` paints its background, text, insertion
+      point and selection in theme colors; the window's color scheme follows
+      the theme's lightness so native controls (menus, pickers, fields,
+      scrollbars) harmonize
+- [x] Sheets reset the foreground style — they render on stock backgrounds
+- [x] The picker's no-theme entry is labeled "Default (No Color)" and remains
+      the stock, grey-free-of-theme default
+- [x] `ThemeChromeTests` updated for the opaque palette (surface, bar surface,
+      hairline, accent, text, field fill; new tests for text and field fill)
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 241 tests in 26 suites pass.
+- Manual: pick a dark theme (e.g. Miami Vice) and a light one (e.g. Sky
+  Blue) — sidebar, chat panel, headers, detail panes and the source editor
+  all take the theme's colors with no grey chrome left; "Default (No
+  Color)" restores the stock system look, and sheets stay readable in both.
+
+# Muted Theme Catalog
+
+- [x] Replaced the dark, saturated neon/candy catalog with 10 muted,
+      low-saturation palettes: 8 soft light tints (Sand, Sage, Mist,
+      Rosewater, Lilac, Clay, Sea Glass, Oat) and 2 gentle dark themes for
+      night work (Dusk, Espresso) — light themes first in the menu
+- [x] Each palette keeps the coordinated six-color structure (background,
+      foreground, muted foreground, surface, border, accent) so the whole-UI
+      theming picks up soft, matching colors
+- [x] A persisted theme index outside the new catalog falls back to
+      "Default (No Color)" (`ViewOptions.loadThemeIndex` already drops it)
+- [x] Catalog tests updated for the new size, ids and palettes
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 241 tests in 26 suites pass.
+- Manual: the theme menu lists the light muted themes first; picking one
+  gives the whole UI a soft tinted look, and Dusk/Espresso give a muted
+  dark alternative. A previously selected out-of-range theme (e.g. the old
+  index 21) starts the app back at Default (No Color).
+
+# Rename to work-bench
+
+- [x] SwiftPM executable target `MarkdownViewer` → `WorkBench` (package
+      name, product, `Sources/WorkBench/`, `Tests/WorkBenchAppTests/` and
+      its `@testable import WorkBench`); `MarkdownViewerKit` and
+      `MarkdownViewerChat` keep their names
+- [x] `@main` struct → `WorkBenchApp`; window title → "work-bench"
+- [x] `Resources/Info.plist`: CFBundleName/DisplayName "work-bench",
+      CFBundleExecutable "WorkBench", bundle id `com.mdtabs.work-bench`
+- [x] `scripts/make-app.sh` / `make-dmg.sh` build `work-bench.app` from the
+      `WorkBench` product; AGENTS.md target names updated
+- [x] Stale `.build/out/Products/Debug/MarkdownViewer` removed; dev runs now
+      use `.build/out/Products/Debug/WorkBench`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — all three bundles pass (241 app + 62 kit + 27 chat tests).
+- Manual: the app launches from `.build/out/Products/Debug/WorkBench` with
+  the window titled "work-bench"; `scripts/make-app.sh` produces
+  `dist/work-bench.app`. Note the renamed bundle id and executable mean
+  previously saved preferences under the old names are not picked up.

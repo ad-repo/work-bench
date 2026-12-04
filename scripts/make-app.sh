@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Builds the markdown-viewer-with-tabs executable and assembles a
-# double-clickable markdown-viewer-with-tabs.app bundle.
+# Builds the work-bench executable and assembles a
+# double-clickable work-bench.app bundle.
 #
 # Usage: scripts/make-app.sh [--run]
 #
@@ -14,9 +14,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="markdown-viewer-with-tabs"
+APP_NAME="work-bench"
 BUNDLE="$ROOT/dist/$APP_NAME.app"
-EXECUTABLE="MarkdownViewer"
+EXECUTABLE="WorkBench"
 
 echo "==> Building release binary"
 swift build -c release --product "$EXECUTABLE"

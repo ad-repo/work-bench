@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>markdown-viewer-with-tabs</string>
+    <string>work-bench</string>
     <key>CFBundleDisplayName</key>
-    <string>markdown-viewer-with-tabs</string>
+    <string>work-bench</string>
     <key>CFBundleExecutable</key>
-    <string>MarkdownViewer</string>
+    <string>WorkBench</string>
     <key>CFBundleIdentifier</key>
-    <string>com.mdtabs.markdown-viewer-with-tabs</string>
+    <string>com.mdtabs.work-bench</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundlePackageType</key>

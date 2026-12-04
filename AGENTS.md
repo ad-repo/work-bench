@@ -5,14 +5,14 @@ before writing code here.
 
 ## What this is
 
-A macOS Markdown viewer with tabs (`MarkdownViewer`, Swift 6 / macOS 14+,
+A macOS Markdown viewer with tabs (`WorkBench`, Swift 6 / macOS 14+,
 SwiftPM). State is owned by observable stores; views are thin. The package has
 three targets:
 
 - `MarkdownViewerKit` — pure rendering logic (Markdown → HTML/CSS, themes,
   labels, chat markdown). No AppKit views, no app state.
 - `MarkdownViewerChat` — LLM chat plumbing (SSE streaming `LLMClient`).
-- `MarkdownViewer` — the app: `Models/` (stores), `Views/` (SwiftUI), `Support/`.
+- `WorkBench` — the app: `Models/` (stores), `Views/` (SwiftUI), `Support/`.
 
 ## Verify before you finish
 
@@ -33,11 +33,11 @@ failing verification to fix, never an obstacle to push past.
 
 Tests use Swift Testing (`#expect`, `@Suite`). Test targets mirror the source
 targets: `MarkdownViewerKitTests`, `MarkdownViewerChatTests`,
-`MarkdownViewerAppTests`.
+`WorkBenchAppTests`.
 
 ## Architecture rules
 
-- **State lives in `Sources/MarkdownViewer/Models/`.** Every store/manager
+- **State lives in `Sources/WorkBench/Models/`.** Every store/manager
   (`DocumentStore`, `ChatStore`, `ChatSettings`, `LabelStore`, …) lives there.
   Views in `Views/` never define app-state types, and Models must not depend
   on anything in Views.
@@ -53,10 +53,6 @@ targets: `MarkdownViewerKitTests`, `MarkdownViewerChatTests`,
   multiple views.
 - **Extract shared view helpers** instead of duplicating view-modifier
   blocks between branches.
-- **Keep SwiftUI `body` expressions small.** Extract alert and toolbar
-  modifier chains into computed properties or helper methods — one
-  oversized `MainView.body` chain exceeded the compiler's type-check
-  budget on CI's newest Xcode and broke the build (issue #30).
 
 ## Code style
 
@@ -74,7 +70,7 @@ targets: `MarkdownViewerKitTests`, `MarkdownViewerChatTests`,
 ## Testing conventions
 
 - **Isolated fixtures, never global state.** See
-  `Tests/MarkdownViewerAppTests/Support.swift`: scratch `UserDefaults`,
+  `Tests/WorkBenchAppTests/Support.swift`: scratch `UserDefaults`,
   `InMemoryKeychain`, injected closures. Do not mutate `.shared` singletons
   in tests; if a type can't be constructed in isolation, add an injectable
   initializer (as `ChatStore`/`APIKeyStore` do) rather than serializing
