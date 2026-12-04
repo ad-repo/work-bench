@@ -14,7 +14,7 @@ struct ThemeChromeTests {
     /// sRGB components of a SwiftUI color, or nil when it cannot be resolved.
     private func components(_ color: Color) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
         guard let nsColor = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        return (nsColor.redComponent, nsColor.greenComponent, nsColor.blueComponent, nsColor.alphaComponent)
+        return (Double(nsColor.redComponent), Double(nsColor.greenComponent), Double(nsColor.blueComponent), Double(nsColor.alphaComponent))
     }
 
     /// Expects `color` to be `hex` at the given opacity, within rounding

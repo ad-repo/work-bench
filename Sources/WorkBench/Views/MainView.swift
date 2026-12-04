@@ -13,23 +13,23 @@ struct MainView: View {
     @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
     var body: some View {
+        // Kept to a single small chain: one long NavigationSplitView +
+        // toolbar + six-alert expression exceeded the compiler's type-check
+        // budget on CI's newest Xcode (issue #30), so each group of
+        // modifiers lives in its own member below.
+        savedViewAlert(documentAlerts(terminalAlerts(navigationRoot)))
+    }
+
+    /// The navigation layout with toolbar, tint and drop/open-URL handling,
+    /// before any alert modifiers are attached.
+    private var navigationRoot: some View {
         NavigationSplitView {
             TabSidebarView()
         } detail: {
             detail
         }
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    chatVisible.toggle()
-                } label: {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
-                }
-                .help(chatVisible ? "Hide chat panel" : "Show chat panel")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                ViewOptionsMenu()
-            }
+            toolbarContent
         }
         .tint(options.currentTheme.map { HexColor.color($0.accent) })
         // Native controls (menus, pickers, text fields, scrollbars) follow the
@@ -42,79 +42,110 @@ struct MainView: View {
         .onOpenURL { url in
             store.open(url: url)
         }
-        .alert("Close this terminal?",
-               isPresented: Binding(
-                   get: { store.pendingCloseTerminalID != nil },
-                   set: { if !$0 { store.cancelCloseTerminal() } }
-               ),
-               presenting: store.pendingCloseTerminal) { _ in
-            Button("Close Terminal", role: .destructive) { store.confirmCloseTerminal() }
-            Button("Cancel", role: .cancel) { store.cancelCloseTerminal() }
-        } message: { terminal in
-            Text("\"\(terminal.title)\" — \(terminal.workingDirectory.path). The shell and its running programs will be terminated.")
-        }
-        .alert("Could Not Save",
-               isPresented: Binding(
-                get: { store.saveFailure != nil },
-                set: { if !$0 { store.dismissSaveFailure() } }
-               ),
-               presenting: store.saveFailure) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { failure in
-            Text("\(failure.fileName): \(failure.message)")
-        }
-        .alert("Close Unsaved Document?",
-               isPresented: Binding(
-                get: { store.pendingCloseDocumentID != nil },
-                set: { if !$0 { store.cancelCloseDocument() } }
-               ),
-               presenting: store.pendingCloseDocument) { document in
-            Button("Save and Close") {
-                do {
-                    try store.save(document.id)
-                    store.confirmCloseDocument()
-                } catch {
-                    store.recordSaveFailure(error, for: document)
-                }
+    }
+
+    /// The toolbar items: the chat-panel toggle and the view options menu.
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .automatic) {
+            Button {
+                chatVisible.toggle()
+            } label: {
+                Image(systemName: "bubble.left.and.text.bubble.right")
             }
-            Button("Discard Changes", role: .destructive) { store.confirmCloseDocument() }
-            Button("Cancel", role: .cancel) { store.cancelCloseDocument() }
-        } message: { document in
-            Text("\(document.fileName) has unsaved edits.")
+            .help(chatVisible ? "Hide chat panel" : "Show chat panel")
         }
-        .alert("Revert to Saved Version?",
-               isPresented: Binding(
-                get: { store.pendingRevertDocumentID != nil },
-                set: { if !$0 { store.cancelRevertDocument() } }
-               ),
-               presenting: store.pendingRevertDocument) { document in
-            Button("Revert", role: .destructive) { store.confirmRevertDocument() }
-            Button("Cancel", role: .cancel) { store.cancelRevertDocument() }
-        } message: { document in
-            Text("Unsaved edits in \(document.fileName) will be discarded.")
+        ToolbarItem(placement: .primaryAction) {
+            ViewOptionsMenu()
         }
-        .alert("Reload From Disk?",
-               isPresented: Binding(
-                get: { store.pendingReloadDocumentID != nil },
-                set: { if !$0 { store.cancelReloadDocument() } }
-               ),
-               presenting: store.pendingReloadDocument) { document in
-            Button("Discard Edits and Reload", role: .destructive) { store.confirmReloadDocument() }
-            Button("Cancel", role: .cancel) { store.cancelReloadDocument() }
-        } message: { document in
-            Text("The file changed on disk. Reloading discards unsaved edits in \(document.fileName).")
-        }
-        .alert("Discard Unsaved Edits?",
-               isPresented: Binding(
-                get: { store.pendingSavedView != nil },
-                set: { if !$0 { store.cancelOpenPendingView() } }
-               ),
-               presenting: store.pendingSavedView) { view in
-            Button("Discard and Open", role: .destructive) { store.confirmOpenPendingView() }
-            Button("Cancel", role: .cancel) { store.cancelOpenPendingView() }
-        } message: { view in
-            Text("Opening “\(view.name)” closes the current documents, including unsaved edits.")
-        }
+    }
+
+    /// The terminal close and save-failure alerts.
+    private func terminalAlerts<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("Close this terminal?",
+                   isPresented: Binding(
+                       get: { store.pendingCloseTerminalID != nil },
+                       set: { if !$0 { store.cancelCloseTerminal() } }
+                   ),
+                   presenting: store.pendingCloseTerminal) { _ in
+                Button("Close Terminal", role: .destructive) { store.confirmCloseTerminal() }
+                Button("Cancel", role: .cancel) { store.cancelCloseTerminal() }
+            } message: { terminal in
+                Text("\"\(terminal.title)\" — \(terminal.workingDirectory.path). The shell and its running programs will be terminated.")
+            }
+            .alert("Could Not Save",
+                   isPresented: Binding(
+                    get: { store.saveFailure != nil },
+                    set: { if !$0 { store.dismissSaveFailure() } }
+                   ),
+                   presenting: store.saveFailure) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { failure in
+                Text("\(failure.fileName): \(failure.message)")
+            }
+    }
+
+    /// The unsaved-document close, revert and reload alerts.
+    private func documentAlerts<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("Close Unsaved Document?",
+                   isPresented: Binding(
+                    get: { store.pendingCloseDocumentID != nil },
+                    set: { if !$0 { store.cancelCloseDocument() } }
+                   ),
+                   presenting: store.pendingCloseDocument) { document in
+                Button("Save and Close") {
+                    do {
+                        try store.save(document.id)
+                        store.confirmCloseDocument()
+                    } catch {
+                        store.recordSaveFailure(error, for: document)
+                    }
+                }
+                Button("Discard Changes", role: .destructive) { store.confirmCloseDocument() }
+                Button("Cancel", role: .cancel) { store.cancelCloseDocument() }
+            } message: { document in
+                Text("\(document.fileName) has unsaved edits.")
+            }
+            .alert("Revert to Saved Version?",
+                   isPresented: Binding(
+                    get: { store.pendingRevertDocumentID != nil },
+                    set: { if !$0 { store.cancelRevertDocument() } }
+                   ),
+                   presenting: store.pendingRevertDocument) { document in
+                Button("Revert", role: .destructive) { store.confirmRevertDocument() }
+                Button("Cancel", role: .cancel) { store.cancelRevertDocument() }
+            } message: { document in
+                Text("Unsaved edits in \(document.fileName) will be discarded.")
+            }
+            .alert("Reload From Disk?",
+                   isPresented: Binding(
+                    get: { store.pendingReloadDocumentID != nil },
+                    set: { if !$0 { store.cancelReloadDocument() } }
+                   ),
+                   presenting: store.pendingReloadDocument) { document in
+                Button("Discard Edits and Reload", role: .destructive) { store.confirmReloadDocument() }
+                Button("Cancel", role: .cancel) { store.cancelReloadDocument() }
+            } message: { document in
+                Text("The file changed on disk. Reloading discards unsaved edits in \(document.fileName).")
+            }
+    }
+
+    /// The saved-view open confirmation alert.
+    private func savedViewAlert<Content: View>(_ content: Content) -> some View {
+        content
+            .alert("Discard Unsaved Edits?",
+                   isPresented: Binding(
+                    get: { store.pendingSavedView != nil },
+                    set: { if !$0 { store.cancelOpenPendingView() } }
+                   ),
+                   presenting: store.pendingSavedView) { view in
+                Button("Discard and Open", role: .destructive) { store.confirmOpenPendingView() }
+                Button("Cancel", role: .cancel) { store.cancelOpenPendingView() }
+            } message: { view in
+                Text("Opening “\(view.name)” closes the current documents, including unsaved edits.")
+            }
     }
 
     @ViewBuilder
