@@ -392,15 +392,6 @@ final class DocumentStore: ObservableObject {
         return worktreeUnit(workUnits.unit(id))
     }
 
-    /// Tooltip text describing where `openTerminalInActiveWorkUnit(workUnits:)`
-    /// opens its terminal — the same rule, described once for both callers.
-    func newTerminalHelp(workUnits: WorkUnitStore) -> String {
-        if let unit = activeWorkUnit(workUnits) {
-            return "Open a terminal tab in the \(unit.title) worktree"
-        }
-        return "Open a terminal tab in your home folder"
-    }
-
     /// Selects an open pane after the visible one closes: terminal first,
     /// then web browser, then file browser. Never displaces a pane that is
     /// already selected, so each close path can pick its own neighbor first
@@ -834,11 +825,12 @@ final class DocumentStore: ObservableObject {
         documents[index].workUnitID = workUnitID
     }
 
-    /// Keeps a deleted group's documents open at the top level. The file and
-    /// any unsaved edits survive; only the sidebar nesting changes.
-    func unnestDocuments(inWorkUnit id: WorkUnit.ID) {
+    /// Moves a deleted group's documents to `parentID` — the top level when
+    /// nil. The file and any unsaved edits survive; only the sidebar nesting
+    /// changes.
+    func unnestDocuments(inWorkUnit id: WorkUnit.ID, to parentID: WorkUnit.ID? = nil) {
         for documentID in documents(inWorkUnit: id).map(\.id) {
-            moveDocument(documentID, to: nil)
+            moveDocument(documentID, to: parentID)
         }
     }
 

@@ -48,13 +48,16 @@ enum NewWorkMode: String, CaseIterable, Identifiable {
 
 /// The New menu's sheet: a repository clone or a pull request review go in,
 /// and on confirmation a work unit comes out — a worktree clone, a file
-/// browser and terminal in it, and (for a PR) the page in the browser.
+/// browser and terminal in it, and (for a PR) the page in the browser. A
+/// `parent` nests the new unit inside a group.
 struct NewWorkView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var store: DocumentStore
     @Environment(\.dismiss) private var dismiss
 
     let initialMode: NewWorkMode
+    /// The group the new work unit is nested inside, if any.
+    let parent: WorkUnit?
 
     @State private var mode: NewWorkMode
     @State private var cloneURLString = ""
@@ -63,8 +66,9 @@ struct NewWorkView: View {
     @State private var errorMessage: String?
     @State private var isCreating = false
 
-    init(initialMode: NewWorkMode) {
+    init(initialMode: NewWorkMode, parent: WorkUnit? = nil) {
         self.initialMode = initialMode
+        self.parent = parent
         _mode = State(initialValue: initialMode)
     }
 
@@ -72,6 +76,11 @@ struct NewWorkView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Start Something New")
                 .font(.headline)
+            if let parent {
+                Text("The work unit will be nested inside \(parent.title).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Picker("Kind", selection: $mode) {
                 ForEach(NewWorkMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -152,7 +161,8 @@ struct NewWorkView: View {
                 origin = parsed
             }
             let unit = try await workUnits.createUnit(for: origin,
-                                                      issueReference: issueReference)
+                                                      issueReference: issueReference,
+                                                      parentID: parent?.id)
             // A PR opens in the browser for reading. Both flows get the
             // worktree's nested panes; the store opens the file browser first
             // and leaves the terminal focused.
