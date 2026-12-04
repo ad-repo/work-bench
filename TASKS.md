@@ -570,3 +570,27 @@
 - Manual: the bottom-left bar shows a tidy 2×2 grid of actions; the restore
   and bookmark icons sit right-aligned beneath it and disappear when no saved
   view can be restored or listed.
+
+# Color Theme Picker in View Options
+
+- [x] Theme selection moved from the floating paintbrush button — which only
+      appeared over a document in preview mode — into the View Options menu
+      next to the text-size controls, so it is reachable from every pane
+- [x] The picker lists every catalog theme with an accent swatch, plus a
+      "Match System" entry that returns to the system light/dark look (the
+      cycle button had no way back once a theme was chosen)
+- [x] Swatches are real `CGImage` circles drawn in sRGB with a hairline ring —
+      menus render template icons without color, so symbol icons showed no
+      color; a test checks the swatch's raw pixels against the theme accent
+- [x] Removed the floating `ThemeCycleButton` and the now-unused
+      `ViewOptions.nextTheme`/`cycleTheme()` cycling API
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 232 tests in 25 suites pass.
+- Manual: open the `textformat.size` toolbar menu — Color Theme sits under the
+  text-size buttons; picking a theme retints the chrome, and "Match System"
+  resets it.

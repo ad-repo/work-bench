@@ -69,17 +69,6 @@ final class ViewOptions: ObservableObject {
         themeIndex.map { ColorThemeCatalog.theme(at: $0) }
     }
 
-    /// The theme the button will switch to on its next press — always the next
-    /// entry in the catalog, wrapping at the end.
-    var nextTheme: ColorTheme {
-        ColorThemeCatalog.theme(at: ColorThemeCatalog.nextIndex(after: themeIndex))
-    }
-
-    /// Advances to the next theme in the catalog.
-    func cycleTheme() {
-        themeIndex = ColorThemeCatalog.nextIndex(after: themeIndex)
-    }
-
     var canIncreaseFontSize: Bool { fontSize < Self.fontSizeRange.upperBound }
     var canDecreaseFontSize: Bool { fontSize > Self.fontSizeRange.lowerBound }
 

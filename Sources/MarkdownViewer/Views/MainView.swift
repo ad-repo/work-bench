@@ -223,12 +223,6 @@ struct MainView: View {
             }
         }
         .frame(minWidth: 380, idealWidth: 720, minHeight: 300)
-        .overlay(alignment: .bottomTrailing) {
-            if document.editorMode != .source {
-                ThemeCycleButton()
-                    .padding(20)
-            }
-        }
     }
 
     private func header(for document: OpenDocument) -> some View {

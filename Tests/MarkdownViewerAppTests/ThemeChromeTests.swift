@@ -95,4 +95,26 @@ struct ThemeChromeTests {
             #expect(components(ThemeChrome.accent(theme) ?? Color.clear) != nil, "accent did not resolve for \(theme.name)")
         }
     }
+
+    @Test("the menu swatch keeps the theme's color")
+    func menuSwatchShowsThemeAccent() throws {
+        let theme = try #require(ColorThemeCatalog.themes.first)
+
+        // Menus only show color for non-template images.
+        #expect(!ViewOptionsMenu.swatch(theme.accent).isTemplate)
+
+        // The center pixel carries the theme's accent color, read as raw
+        // bytes so no color-management round trip is involved.
+        let cg = ViewOptionsMenu.swatchImage(theme.accent)
+        let data = try #require(cg.dataProvider?.data) as Data
+        let offset = 6 * cg.bytesPerRow + 6 * 4
+        let pixel = [UInt8](data[offset..<offset + 4])
+        let expected = try #require(HexColor.components(theme.accent))
+        func channel(_ value: UInt8, _ component: Double) -> Bool {
+            abs(Int(value) - Int((component * 255).rounded())) <= 1
+        }
+        #expect(channel(pixel[0], expected.red)
+                && channel(pixel[1], expected.green)
+                && channel(pixel[2], expected.blue))
+    }
 }
