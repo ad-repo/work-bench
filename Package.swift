@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "MarkdownViewer",
+    name: "WorkBench",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "MarkdownViewer", targets: ["MarkdownViewer"]),
+        .executable(name: "WorkBench", targets: ["WorkBench"]),
         .library(name: "MarkdownViewerKit", targets: ["MarkdownViewerKit"]),
         .library(name: "MarkdownViewerChat", targets: ["MarkdownViewerChat"])
     ],
@@ -24,7 +24,7 @@ let package = Package(
         ),
         .target(name: "MarkdownViewerChat"),
         .executableTarget(
-            name: "MarkdownViewer",
+            name: "WorkBench",
             dependencies: [
                 "MarkdownViewerKit",
                 "MarkdownViewerChat",
@@ -40,8 +40,8 @@ let package = Package(
             dependencies: ["MarkdownViewerChat"]
         ),
         .testTarget(
-            name: "MarkdownViewerAppTests",
-            dependencies: ["MarkdownViewer"]
+            name: "WorkBenchAppTests",
+            dependencies: ["WorkBench"]
         )
     ],
     swiftLanguageModes: [.v5]

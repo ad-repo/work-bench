@@ -613,3 +613,145 @@
 - Manual: with two expanded groups whose last item is a browser, switching
   saved views (which toggles the utilities row) no longer leaves a floating
   ghost of the browser row above the bottom bar.
+
+# New Menu, Nested Groups, Source Editor Fix
+
+- [x] The sidebar New menu now holds every creation action — clone repository,
+      review pull request, terminal, web browser, file browser, markdown file
+      and empty group — and the standalone New Terminal button is gone; Save
+      View and the saved-view utilities share the second bar row
+- [x] New items open at the level the highlighted sidebar row sits in: inside
+      the highlighted group (or the group owning the highlighted tab), or at
+      the top level with no group highlighted (`highlightedWorkUnit`)
+- [x] Groups can nest inside groups: `WorkUnit.parentID` persists, the sidebar
+      renders the tree recursively, New Empty Group nests inside the
+      highlighted group, deleting a group moves its children and documents up
+      to its parent, and a group whose parent is gone or archived falls back
+      to the top level
+- [x] A nest color now covers tabs in nested groups too: `nestColorHex(for:)`
+      walks ancestors, and rows inside a colored ancestor cannot set their own
+- [x] The tab-creation flows moved into `NewTabActions`, shared by the New
+      menu and a group's Add submenu instead of two implementations
+- [x] The markdown source editor is a plain `NSTextView` wrapper that replaces
+      the text only when it differs from what is on screen — SwiftUI's
+      `TextEditor` reset its cursor to the end on every store update mid-typing,
+      which made mid-line edits impossible
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 237 tests in 26 suites pass.
+- Manual: the bottom-left New menu lists all six items plus New Empty Group;
+  there is no separate New Terminal link. Highlighting a group (or a tab in
+  it) and choosing New Terminal/Markdown File nests the new tab in that group;
+  with a top-level tab highlighted they open at the top level. Highlighting a
+  group and creating an empty group nests it inside. In a source tab, typing
+  and editing mid-line keeps the cursor where it is.
+
+# Group Context Menu Uses the New Menu
+
+- [x] An empty group's right-click menu offers the same items as the
+      bottom-left New menu — clone repository, review pull request, terminal,
+      web browser, file browser, markdown file and new empty group — replacing
+      the old "Add to Group" submenu; every item opens inside that group
+- [x] The menu contents live in one shared `NewMenuItems` view used by both
+      the New button and the group context menu, with the sheet presentations
+      passed in as closures from the sidebar
+- [x] Clone and review units can now nest inside a group
+      (`createReview`/`createClone`/`createUnit` take a `parentID`), so the
+      wizard's caption says where the unit will land; the bottom-bar New menu
+      passes the highlighted group the same way
+- [x] Run `swift build` / `swift test`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 239 tests in 26 suites pass.
+- Manual: right-click an empty group — the menu shows the same items as the
+  New button; Clone Repository… from there nests the new work unit inside the
+  group, and New Empty Group… nests a group inside it.
+
+# Whole-UI Color Theme
+
+- [x] A selected theme now paints the whole UI with its coordinated palette
+      instead of translucent washes over grey system chrome:
+      `ThemeChrome` derives opaque surfaces (theme background for panels,
+      theme surface for bars and field fills, theme border for dividers) and
+      a chrome text color (theme foreground) alongside the existing accent
+- [x] `.themedChrome()` applies the theme's text color across a chrome
+      container, so labels and derived secondary/tertiary styles follow the
+      palette; grey `Color.secondary` icon fallbacks switched to the
+      hierarchical `.secondary` style so they derive too
+- [x] Applied to every chrome surface: sidebar (list material hidden while
+      themed), chat panel (header, transcript, composer), document header and
+      empty state, review overview, file browser (list fill hidden while
+      themed), terminal and browser header bars
+- [x] The source editor's `NSTextView` paints its background, text, insertion
+      point and selection in theme colors; the window's color scheme follows
+      the theme's lightness so native controls (menus, pickers, fields,
+      scrollbars) harmonize
+- [x] Sheets reset the foreground style — they render on stock backgrounds
+- [x] The picker's no-theme entry is labeled "Default (No Color)" and remains
+      the stock, grey-free-of-theme default
+- [x] `ThemeChromeTests` updated for the opaque palette (surface, bar surface,
+      hairline, accent, text, field fill; new tests for text and field fill)
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 241 tests in 26 suites pass.
+- Manual: pick a dark theme (e.g. Miami Vice) and a light one (e.g. Sky
+  Blue) — sidebar, chat panel, headers, detail panes and the source editor
+  all take the theme's colors with no grey chrome left; "Default (No
+  Color)" restores the stock system look, and sheets stay readable in both.
+
+# Muted Theme Catalog
+
+- [x] Replaced the dark, saturated neon/candy catalog with 10 muted,
+      low-saturation palettes: 8 soft light tints (Sand, Sage, Mist,
+      Rosewater, Lilac, Clay, Sea Glass, Oat) and 2 gentle dark themes for
+      night work (Dusk, Espresso) — light themes first in the menu
+- [x] Each palette keeps the coordinated six-color structure (background,
+      foreground, muted foreground, surface, border, accent) so the whole-UI
+      theming picks up soft, matching colors
+- [x] A persisted theme index outside the new catalog falls back to
+      "Default (No Color)" (`ViewOptions.loadThemeIndex` already drops it)
+- [x] Catalog tests updated for the new size, ids and palettes
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — 241 tests in 26 suites pass.
+- Manual: the theme menu lists the light muted themes first; picking one
+  gives the whole UI a soft tinted look, and Dusk/Espresso give a muted
+  dark alternative. A previously selected out-of-range theme (e.g. the old
+  index 21) starts the app back at Default (No Color).
+
+# Rename to work-bench
+
+- [x] SwiftPM executable target `MarkdownViewer` → `WorkBench` (package
+      name, product, `Sources/WorkBench/`, `Tests/WorkBenchAppTests/` and
+      its `@testable import WorkBench`); `MarkdownViewerKit` and
+      `MarkdownViewerChat` keep their names
+- [x] `@main` struct → `WorkBenchApp`; window title → "work-bench"
+- [x] `Resources/Info.plist`: CFBundleName/DisplayName "work-bench",
+      CFBundleExecutable "WorkBench", bundle id `com.mdtabs.work-bench`
+- [x] `scripts/make-app.sh` / `make-dmg.sh` build `work-bench.app` from the
+      `WorkBench` product; AGENTS.md target names updated
+- [x] Stale `.build/out/Products/Debug/MarkdownViewer` removed; dev runs now
+      use `.build/out/Products/Debug/WorkBench`
+
+## Verify
+
+- `swift build` — passes (the pre-existing `DocumentStore.swift:131`
+  main-actor warning remains).
+- `swift test` — all three bundles pass (241 app + 62 kit + 27 chat tests).
+- Manual: the app launches from `.build/out/Products/Debug/WorkBench` with
+  the window titled "work-bench"; `scripts/make-app.sh` produces
+  `dist/work-bench.app`. Note the renamed bundle id and executable mean
+  previously saved preferences under the old names are not picked up.
