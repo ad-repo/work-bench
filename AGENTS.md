@@ -26,10 +26,7 @@ description and flag which tests could not be executed — never claim tests
 pass without running them. The test suite is the arbiter: if a test you wrote
 fails, the implementation is wrong, not the test.
 
-CI runs both on every pull request and on pushes to main. When the sandbox
-lacks a Swift toolchain, cite the green CI run as the verification evidence
-instead of stopping at "tests could not run" — and treat a red run as a
-failing verification to fix, never an obstacle to push past.
+There is no CI: run both locally before every push.
 
 Tests use Swift Testing (`#expect`, `@Suite`). Test targets mirror the source
 targets: `MarkdownViewerKitTests`, `MarkdownViewerChatTests`,
