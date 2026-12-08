@@ -18,6 +18,7 @@ struct MainView: View {
         // budget on CI's newest Xcode (issue #30), so each group of
         // modifiers lives in its own member below.
         savedViewAlert(documentAlerts(terminalAlerts(navigationRoot)))
+            .archiveActivity()
     }
 
     /// The navigation layout with toolbar, tint and drop/open-URL handling,

@@ -17,7 +17,6 @@ struct NestContextMenuTests {
             showsGroupManagement: true))
         #expect(!actions.showsOpenSource)
         #expect(!actions.showsWorktreeActions)
-        #expect(!actions.showsArchive)
     }
 
     @Test("a worktree review shows worktree actions through the same menu model")
@@ -31,8 +30,7 @@ struct NestContextMenuTests {
 
         #expect(actions == NestMenuActions(
             showsOpenSource: true,
-            showsWorktreeActions: true,
-            showsArchive: true))
+            showsWorktreeActions: true))
         #expect(!actions.showsGroupAdd)
         #expect(!actions.showsGroupManagement)
     }
@@ -48,7 +46,6 @@ struct NestContextMenuTests {
 
         #expect(!actions.showsOpenSource)
         #expect(actions.showsWorktreeActions)
-        #expect(actions.showsArchive)
         #expect(!actions.showsGroupAdd)
     }
 }

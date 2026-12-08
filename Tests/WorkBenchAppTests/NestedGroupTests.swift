@@ -50,7 +50,7 @@ struct NestedGroupTests {
         let child = fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
         let grandchild = fixture.workUnits.createGroup(title: "Drafts", parentID: child.id)
 
-        #expect(fixture.workUnits.topLevelActiveUnits.map(\.id) == [parent.id])
+        #expect(fixture.workUnits.topLevelUnits.map(\.id) == [parent.id])
         #expect(fixture.workUnits.childUnits(of: parent.id).map(\.id) == [child.id])
         #expect(fixture.workUnits.childUnits(of: child.id).map(\.id) == [grandchild.id])
         #expect(fixture.workUnits.childUnits(of: grandchild.id).isEmpty)
@@ -58,12 +58,12 @@ struct NestedGroupTests {
         let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory) { _, _ in "" }
         #expect(reopened.unit(child.id)?.parentID == parent.id)
         #expect(reopened.unit(grandchild.id)?.parentID == child.id)
-        #expect(reopened.topLevelActiveUnits.map(\.id) == [parent.id])
+        #expect(reopened.topLevelUnits.map(\.id) == [parent.id])
 
         // A group whose parent record is gone falls back to the top level,
         // the same way a tab outliving its group does.
         try reopened.delete(parent.id)
-        #expect(reopened.topLevelActiveUnits.map(\.id).contains(child.id))
+        #expect(reopened.topLevelUnits.map(\.id).contains(child.id))
     }
 
     @Test("deleting a middle group moves its children up a level")
@@ -218,14 +218,14 @@ struct NestedGroupTests {
             parentID: group.id)
 
         #expect(unit.parentID == group.id)
-        #expect(fixture.workUnits.topLevelActiveUnits.map(\.id) == [group.id])
+        #expect(fixture.workUnits.topLevelUnits.map(\.id) == [group.id])
         #expect(fixture.workUnits.childUnits(of: group.id).map(\.id) == [unit.id])
 
         // The nesting persists, and deleting the group lifts the clone out.
         let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory) { _, _ in "" }
         #expect(reopened.unit(unit.id)?.parentID == group.id)
         try reopened.delete(group.id)
-        #expect(reopened.topLevelActiveUnits.map(\.id).contains(unit.id))
+        #expect(reopened.topLevelUnits.map(\.id).contains(unit.id))
     }
 
     @Test("a new file browser opens the same in-app browser a clone opens")

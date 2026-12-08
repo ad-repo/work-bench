@@ -7,6 +7,8 @@ struct ReviewOverviewView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var options: ViewOptions
+    @EnvironmentObject private var archives: ArchiveStore
+    @EnvironmentObject private var chat: ChatStore
     let unit: WorkUnit
 
     @State private var isDeleteConfirmPresented = false
@@ -68,12 +70,10 @@ struct ReviewOverviewView: View {
     }
 
     private var subtitle: String {
-        switch (unit.kind, unit.isArchived) {
-        case (.group, _): return "Empty group"
-        case (.pullRequest, true): return "Archived review"
-        case (.pullRequest, false): return "Pull request review"
-        case (.clone, true): return "Archived clone"
-        case (.clone, false): return "Repository clone"
+        switch unit.kind {
+        case .group: return "Empty group"
+        case .pullRequest: return "Pull request review"
+        case .clone: return "Repository clone"
         }
     }
 
@@ -182,22 +182,14 @@ struct ReviewOverviewView: View {
                     } label: {
                         Label("Reveal in Finder", systemImage: "folder")
                     }
-                    if unit.isArchived {
-                        Button {
-                            workUnits.unarchive(unit.id)
-                            workUnits.select(unit.id)
-                        } label: {
-                            Label("Restore Review", systemImage: "arrow.uturn.backward")
-                        }
-                    } else {
-                        Button {
-                            workUnits.archive(unit.id)
-                        } label: {
-                            Label("Archive Review", systemImage: "archivebox")
-                        }
-                        .help("Archiving saves the review away but keeps its worktree on disk")
-                    }
                 }
+                Button {
+                    confirmArchive(unit, archives: archives, workUnits: workUnits,
+                                   documents: store, chats: chat)
+                } label: {
+                    Label("Archive Group…", systemImage: "archivebox")
+                }
+                .help("Compress this group and everything in it into a restorable archive")
                 Spacer()
                 Button(role: .destructive) {
                     isDeleteConfirmPresented = true

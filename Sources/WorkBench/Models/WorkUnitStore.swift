@@ -29,7 +29,7 @@ enum ReviewError: LocalizedError, Equatable {
 }
 
 /// Owns the review work units: creating their git worktrees, tracking the
-/// selected unit and archive state, and persisting the unit records so
+/// selected unit, and persisting the unit records so
 /// reviews survive relaunches. Worktrees stay on disk until the user deletes
 /// the review.
 @MainActor
@@ -61,7 +61,7 @@ final class WorkUnitStore: ObservableObject {
 
     private let git: GitRunner
     /// The managed folder every review's worktree lives under.
-    private let reviewsDirectory: URL
+    let reviewsDirectory: URL
     /// Where the unit records persist, next to the reviews folder.
     private let storageURL: URL
     private let fileManager = FileManager.default
@@ -316,24 +316,37 @@ final class WorkUnitStore: ObservableObject {
         units.first { $0.id == id }
     }
 
-    // MARK: - Archiving and deleting
+    // MARK: - Tree
 
-    var activeUnits: [WorkUnit] { units.filter { !$0.isArchived } }
-    var archivedUnits: [WorkUnit] { units.filter { $0.isArchived } }
-
-    /// The active units rendered at the sidebar's top level: those with no
-    /// parent, plus those whose parent is gone or archived — the same
-    /// outliving-its-nest fallback tabs use.
-    var topLevelActiveUnits: [WorkUnit] {
-        activeUnits.filter { unit in
+    /// The units rendered at the sidebar's top level: those with no parent,
+    /// plus those whose parent is gone — the same outliving-its-nest
+    /// fallback tabs use.
+    var topLevelUnits: [WorkUnit] {
+        units.filter { unit in
             guard let parentID = unit.parentID else { return true }
-            return units.first { $0.id == parentID }?.isArchived ?? true
+            return !units.contains { $0.id == parentID }
         }
     }
 
-    /// The active units nested directly under `id`, in record order.
+    /// The units nested directly under `id`, in record order.
     func childUnits(of id: WorkUnit.ID) -> [WorkUnit] {
-        activeUnits.filter { $0.parentID == id }
+        units.filter { $0.parentID == id }
+    }
+
+    /// `id`'s unit followed by every unit nested beneath it, depth first.
+    /// Each unit is visited once, so a tampered record with a cycle cannot
+    /// loop forever.
+    func subtree(of id: WorkUnit.ID) -> [WorkUnit] {
+        guard let root = unit(id) else { return [] }
+        var result: [WorkUnit] = []
+        var visited: Set<WorkUnit.ID> = []
+        func visit(_ unit: WorkUnit) {
+            guard visited.insert(unit.id).inserted else { return }
+            result.append(unit)
+            childUnits(of: unit.id).forEach(visit)
+        }
+        visit(root)
+        return result
     }
 
     /// The tint the nearest colored group at or above `id` carries, if any —
@@ -351,21 +364,89 @@ final class WorkUnitStore: ObservableObject {
         return nil
     }
 
-    /// Archives the review: it leaves the open list but keeps its worktree
-    /// on disk, so the review can be reopened later.
-    func archive(_ id: WorkUnit.ID) {
-        setArchived(id, date: now())
+    // MARK: - Archiving
+
+    /// The unit's managed folder (clone + worktree) relative to the reviews
+    /// folder, when it has one on disk — what an archive carries for it.
+    func managedRelativePath(of unit: WorkUnit) -> String? {
+        guard unit.hasWorktree else { return nil }
+        let directory = unit.worktreeURL.deletingLastPathComponent()
+        guard isManagedUnitDirectory(directory),
+              fileManager.fileExists(atPath: directory.path) else { return nil }
+        return String(directory.standardizedFileURL.path
+            .dropFirst(reviewsDirectory.standardizedFileURL.path.count + 1))
     }
 
-    /// Returns an archived review to the open list.
-    func unarchive(_ id: WorkUnit.ID) {
-        setArchived(id, date: nil)
+    /// Removes archived units: every managed folder first, then the records.
+    /// The records go even when a folder cannot be removed — the archive
+    /// already holds it — and the folders left behind are reported.
+    func removeArchived(_ ids: Set<WorkUnit.ID>) throws {
+        var leftBehind: [String] = []
+        for unit in units where ids.contains(unit.id) {
+            guard let path = managedRelativePath(of: unit) else { continue }
+            let directory = reviewsDirectory.appendingPathComponent(path, isDirectory: true)
+            do {
+                try fileManager.removeItem(at: directory)
+            } catch {
+                leftBehind.append(directory.path)
+            }
+        }
+        units.removeAll { ids.contains($0.id) }
+        if let selectedWorkUnitID, ids.contains(selectedWorkUnitID) {
+            self.selectedWorkUnitID = nil
+        }
+        persist()
+        if !leftBehind.isEmpty {
+            throw ArchiveError.foldersLeftBehind(leftBehind)
+        }
     }
 
-    private func setArchived(_ id: WorkUnit.ID, date: Date?) {
-        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
-        units[index].archivedAt = date
-        if date != nil, selectedWorkUnitID == id { selectedWorkUnitID = nil }
+    /// Throws the reason `archived` cannot be restored, if any: an id that
+    /// is already present, a folder already on disk, or a path outside the
+    /// managed folder. Checked before unpacking so a conflict costs nothing.
+    func checkRestorable(_ archived: [ArchivedUnit]) throws {
+        if let clash = archived.first(where: { unit($0.unit.id) != nil }) {
+            throw ArchiveError.groupAlreadyPresent(clash.unit.title)
+        }
+        for path in archived.compactMap(\.payloadPath) {
+            let target = reviewsDirectory.appendingPathComponent(path, isDirectory: true)
+            guard isManagedUnitDirectory(target) else { throw ArchiveError.unmanagedPath(path) }
+            guard !fileManager.fileExists(atPath: target.path) else {
+                throw ArchiveError.folderExists(target.path)
+            }
+        }
+    }
+
+    /// Puts archived units back: each unit's folder moves from `payload`
+    /// (where the archive was unpacked) to its old place under the reviews
+    /// folder, then the records rejoin the tree and the first one is
+    /// selected. Nothing moves unless every unit can be restored. A root
+    /// whose old parent is gone lands at the top level.
+    func restoreArchived(_ archived: [ArchivedUnit], from payload: URL) throws {
+        try checkRestorable(archived)
+        let moves = try archived.compactMap { entry -> (URL, URL)? in
+            guard let path = entry.payloadPath else { return nil }
+            let source = payload.appendingPathComponent(path, isDirectory: true)
+            guard fileManager.fileExists(atPath: source.path) else {
+                throw ArchiveError.payloadIncomplete(path)
+            }
+            return (source, reviewsDirectory.appendingPathComponent(path, isDirectory: true))
+        }
+        for (source, target) in moves {
+            try fileManager.createDirectory(at: target.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+            try fileManager.moveItem(at: source, to: target)
+        }
+        let restoredIDs = Set(archived.map(\.unit.id))
+        for entry in archived {
+            var unit = entry.unit
+            if let parentID = unit.parentID,
+               !restoredIDs.contains(parentID), self.unit(parentID) == nil {
+                unit.parentID = nil
+            }
+            units.append(unit)
+        }
+        selectedWorkUnitID = archived.first?.unit.id
         persist()
     }
 
@@ -406,7 +487,7 @@ final class WorkUnitStore: ObservableObject {
     /// for units created before the slug was flattened, the generated
     /// folder inside its owner folder. Records can be tampered with, so
     /// the shape on disk, not the record, decides what delete removes.
-    private func isManagedUnitDirectory(_ directory: URL) -> Bool {
+    func isManagedUnitDirectory(_ directory: URL) -> Bool {
         let reviewsPath = reviewsDirectory.standardizedFileURL.path
         let directoryPath = directory.standardizedFileURL.path
         // Containment with a component boundary, so a sibling sharing the

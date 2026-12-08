@@ -101,16 +101,35 @@ final class ChatStore: ObservableObject {
               let data = try? Data(contentsOf: storageURL),
               let saved = try? JSONDecoder().decode(SavedChats.self, from: data) else { return }
         for (key, conversation) in saved.conversations {
-            let messages = conversation.messages.compactMap { message -> Message? in
-                guard let role = Role(rawValue: message.role) else { return nil }
-                return Message(id: message.id,
-                               role: role,
-                               text: message.text,
-                               createdAt: message.createdAt,
-                               model: message.model)
-            }
-            conversations[key] = Conversation(id: key, messages: messages)
+            conversations[key] = Self.conversation(key, from: conversation)
         }
+    }
+
+    /// A stored transcript as a live conversation; messages with an unknown
+    /// role are dropped.
+    private static func conversation(_ key: String, from saved: SavedChatConversation) -> Conversation {
+        let messages = saved.messages.compactMap { message -> Message? in
+            guard let role = Role(rawValue: message.role) else { return nil }
+            return Message(id: message.id,
+                           role: role,
+                           text: message.text,
+                           createdAt: message.createdAt,
+                           model: message.model)
+        }
+        return Conversation(id: key, messages: messages)
+    }
+
+    /// A conversation's completed messages in their stored form.
+    private static func saved(_ conversation: Conversation) -> SavedChatConversation {
+        SavedChatConversation(
+            messages: conversation.messages.map {
+                SavedChatMessage(id: $0.id,
+                                 role: $0.role.rawValue,
+                                 text: $0.text,
+                                 createdAt: $0.createdAt,
+                                 model: $0.model)
+            }
+        )
     }
 
     /// Writes every non-empty conversation atomically. Streaming text and
@@ -120,15 +139,7 @@ final class ChatStore: ObservableObject {
         guard let storageURL else { return }
         var saved = SavedChats()
         for (key, conversation) in conversations where !conversation.messages.isEmpty {
-            saved.conversations[key] = SavedChatConversation(
-                messages: conversation.messages.map {
-                    SavedChatMessage(id: $0.id,
-                                     role: $0.role.rawValue,
-                                     text: $0.text,
-                                     createdAt: $0.createdAt,
-                                     model: $0.model)
-                }
-            )
+            saved.conversations[key] = Self.saved(conversation)
         }
         guard let data = try? JSONEncoder().encode(saved) else { return }
         do {
@@ -166,6 +177,33 @@ final class ChatStore: ObservableObject {
         streamIDs[path] = nil
         streamModels[path] = nil
         conversations[path] = nil
+        persistConversations()
+    }
+
+    // MARK: - Group archives
+
+    /// The completed transcripts stored under `keys`, in the form a group
+    /// archive keeps them. Keys with no messages are left out.
+    func savedConversations(forKeys keys: [String]) -> [String: SavedChatConversation] {
+        var result: [String: SavedChatConversation] = [:]
+        for key in keys {
+            guard let conversation = conversations[key], !conversation.messages.isEmpty else { continue }
+            result[key] = Self.saved(conversation)
+        }
+        return result
+    }
+
+    /// Forgets the conversations under `keys`, stopping any reply in flight.
+    func removeConversations(forKeys keys: [String]) {
+        keys.forEach(clear(for:))
+    }
+
+    /// Puts archived transcripts back. A key that already has messages keeps
+    /// them rather than being overwritten.
+    func importConversations(_ saved: [String: SavedChatConversation]) {
+        for (key, conversation) in saved where self.conversations[key]?.messages.isEmpty ?? true {
+            conversations[key] = Self.conversation(key, from: conversation)
+        }
         persistConversations()
     }
 

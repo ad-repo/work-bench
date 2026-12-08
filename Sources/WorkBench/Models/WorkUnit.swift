@@ -100,9 +100,6 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     var colorHex: String?
     /// When the group was created.
     let createdAt: Date
-    /// When the review was archived, if it was — archiving keeps the
-    /// worktree so the review can be reopened later.
-    var archivedAt: Date?
 
     init(id: UUID = UUID(),
          sourceURL: URL = emptySourceURL,
@@ -113,7 +110,6 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
          createdAt: Date = Date(),
-         archivedAt: Date? = nil,
          parentID: WorkUnit.ID? = nil) {
         self.id = id
         self.sourceURL = sourceURL
@@ -124,7 +120,6 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.labelIDs = labelIDs
         self.colorHex = colorHex
         self.createdAt = createdAt
-        self.archivedAt = archivedAt
         self.parentID = parentID
     }
 
@@ -160,7 +155,6 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
         parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
-        archivedAt = try container.decodeIfPresent(Date.self, forKey: .archivedAt)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -174,7 +168,6 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case colorHex
         case parentID
         case createdAt
-        case archivedAt
     }
 
     /// The worktree directory as a URL. Callers check `hasWorktree` before
@@ -183,7 +176,4 @@ struct WorkUnit: Identifiable, Codable, Equatable {
 
     /// Whether this group has a worktree that can host panes and file access.
     var hasWorktree: Bool { kind != .group && !worktreePath.isEmpty }
-
-    /// Whether the group has been archived away.
-    var isArchived: Bool { archivedAt != nil }
 }
