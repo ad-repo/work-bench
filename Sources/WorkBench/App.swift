@@ -14,6 +14,7 @@ struct WorkBenchApp: App {
     @StateObject private var chatSettings = ChatSettings.shared
     @StateObject private var apiKeys = APIKeyStore.shared
     @StateObject private var chatDrafts = ChatDraftStore.shared
+    @StateObject private var archives = ArchiveStore.shared
 
     @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
@@ -29,11 +30,14 @@ struct WorkBenchApp: App {
                 .environmentObject(chatSettings)
                 .environmentObject(apiKeys)
                 .environmentObject(chatDrafts)
+                .environmentObject(archives)
                 .frame(minWidth: 940, minHeight: 560)
         }
         .defaultSize(width: 1180, height: 800)
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
+            ArchiveCommands()
+
             CommandGroup(replacing: .newItem) {
                 Button("Open…") {
                     store.presentOpenPanel()
@@ -115,10 +119,32 @@ struct WorkBenchApp: App {
             }
         }
 
+        Window("Archives", id: ArchivesView.windowID) {
+            ArchivesView()
+                .environmentObject(archives)
+                .environmentObject(workUnits)
+                .environmentObject(store)
+                .environmentObject(chat)
+                .frame(minWidth: 640, minHeight: 420)
+        }
+        .defaultSize(width: 820, height: 560)
+
         Settings {
             SettingsView()
                 .environmentObject(chatSettings)
                 .environmentObject(apiKeys)
+        }
+    }
+}
+
+/// The Window menu's entry to the Archives window.
+struct ArchiveCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .windowArrangement) {
+            Button("Archives") { openWindow(id: ArchivesView.windowID) }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
         }
     }
 }

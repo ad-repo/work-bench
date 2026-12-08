@@ -1153,6 +1153,17 @@ final class DocumentStore: ObservableObject {
     /// tabs a view switch replaced.
     private func currentViewSnapshot(named name: String) -> SavedView? {
         guard currentViewArtifactCount > 0 else { return nil }
+        return viewSnapshot(named: name) { _ in true }
+    }
+
+    /// The open tabs whose work unit `includes` accepts, as a restorable
+    /// snapshot. Top-level tabs are offered as nil.
+    private func viewSnapshot(named name: String,
+                              including includes: (WorkUnit.ID?) -> Bool) -> SavedView {
+        let documents = documents.filter { includes($0.workUnitID) }
+        let terminals = terminals.filter { includes($0.workUnitID) }
+        let browsers = browsers.filter { includes($0.workUnitID) }
+        let fileBrowsers = fileBrowsers.filter { includes($0.workUnitID) }
         return SavedView(
             name: name,
             paths: documents.map { $0.url.path },
@@ -1190,6 +1201,45 @@ final class DocumentStore: ObservableObject {
             },
             selection: selectionSnapshot
         )
+    }
+
+    // MARK: - Group archives
+
+    /// The tabs nested in `ids`, as the saved-view snapshot a group archive
+    /// stores.
+    func tabsSnapshot(inWorkUnits ids: Set<WorkUnit.ID>, named name: String) -> SavedView {
+        viewSnapshot(named: name) { $0.map(ids.contains) ?? false }
+    }
+
+    /// The documents nested in `ids` that have unsaved edits.
+    func dirtyDocuments(inWorkUnits ids: Set<WorkUnit.ID>) -> [OpenDocument] {
+        documents.filter { document in
+            document.isDirty && document.workUnitID.map(ids.contains) == true
+        }
+    }
+
+    /// Closes every tab nested in `ids`. Terminals close without the usual
+    /// prompt: archiving confirms up front that their shells will end.
+    func closeTabs(inWorkUnits ids: Set<WorkUnit.ID>) {
+        let nested: (WorkUnit.ID?) -> Bool = { $0.map(ids.contains) ?? false }
+        documents.filter { nested($0.workUnitID) }.forEach { close($0.id) }
+        terminals.filter { nested($0.workUnitID) }.forEach { closeTerminal($0.id) }
+        browsers.filter { nested($0.workUnitID) }.forEach { closeBrowser($0.id) }
+        fileBrowsers.filter { nested($0.workUnitID) }.forEach { closeFileBrowser($0.id) }
+        if nested(selectedChatWorkUnitID) { deselectChat() }
+    }
+
+    /// Reopens an archive's tabs alongside the ones already open — nothing
+    /// open is replaced. Files and folders that are gone are skipped, as in
+    /// a saved view; terminals start fresh shells.
+    func restoreTabs(_ view: SavedView) {
+        restoreDocuments(paths: view.paths,
+                         workUnitIDs: view.workUnitIDs,
+                         colors: view.colors,
+                         titles: view.titles)
+        restoreTerminals(from: view.terminals ?? [])
+        restoreWebBrowsers(from: view.webBrowsers ?? [])
+        restoreFileBrowsers(from: view.fileBrowsers ?? [])
     }
 
     /// The tab on screen when a snapshot is taken. A pane wins over the

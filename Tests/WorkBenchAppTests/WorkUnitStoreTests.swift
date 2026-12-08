@@ -132,7 +132,6 @@ struct WorkUnitStoreTests {
         #expect(unit.sourceURL.absoluteString == "https://github.com/owner/repo/pull/12")
         #expect(unit.kind == .pullRequest)
         #expect(unit.issueReference == "PROJ-341")
-        #expect(!unit.isArchived)
         // The worktree lives under the managed reviews folder and exists.
         #expect(unit.worktreePath.hasPrefix(fixture.reviewsDirectory.path))
         #expect(FileManager.default.fileExists(atPath: unit.worktreePath))
@@ -145,7 +144,6 @@ struct WorkUnitStoreTests {
         // The unit is in the store and selected.
         #expect(fixture.store.units.map(\.id) == [unit.id])
         #expect(fixture.store.selectedWorkUnitID == unit.id)
-        #expect(fixture.store.activeUnits.map(\.id) == [unit.id])
         // The record persists.
         #expect(FileManager.default.fileExists(atPath: fixture.storageURL.path))
 
@@ -304,30 +302,6 @@ struct WorkUnitStoreTests {
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
     }
 
-    @Test("archiving saves the review away but keeps its worktree")
-    func archiveKeepsWorktree() async throws {
-        let fixture = WorkUnitFixture()
-        let unit = try await fixture.store.createReview(
-            prURLString: "https://github.com/owner/repo/pull/12",
-            issueReference: nil)
-
-        fixture.store.archive(unit.id)
-
-        #expect(fixture.store.activeUnits.isEmpty)
-        #expect(fixture.store.archivedUnits.map(\.id) == [unit.id])
-        #expect(fixture.store.selectedWorkUnitID == nil)
-        // The worktree survives archiving so the review can be reopened.
-        #expect(FileManager.default.fileExists(atPath: unit.worktreePath))
-
-        fixture.store.unarchive(unit.id)
-
-        #expect(fixture.store.activeUnits.map(\.id) == [unit.id])
-        #expect(fixture.store.archivedUnits.isEmpty)
-        #expect(FileManager.default.fileExists(atPath: unit.worktreePath))
-
-        try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
-    }
-
     @Test("deleting a review removes its record and its worktree from disk")
     func deleteRemovesWorktree() async throws {
         let fixture = WorkUnitFixture()
@@ -453,7 +427,6 @@ struct WorkUnitStoreTests {
         let unit = try await fixture.store.createReview(
             prURLString: "https://github.com/owner/repo/pull/12",
             issueReference: "PROJ-1")
-        fixture.store.archive(unit.id)
 
         let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory,
                                      git: { _, _ in "" })
@@ -466,7 +439,6 @@ struct WorkUnitStoreTests {
         #expect(reopened.units.first?.title == "owner/repo #12")
         #expect(reopened.units.first?.issueReference == "PROJ-1")
         #expect(reopened.units.first?.worktreePath == unit.worktreePath)
-        #expect(reopened.units.first?.isArchived == true)
         #expect(reopened.selectedWorkUnitID == nil)
 
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory)

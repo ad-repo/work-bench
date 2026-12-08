@@ -775,3 +775,64 @@
 - `swift test` — 331 tests pass across all three targets
   (242 app / 26 suites, 62 kit / 6, 27 chat / 5).
 - CI `build-and-test` on this branch is green where main is red.
+
+# Group Archives
+
+Archive a group and everything nested in it into one compressed file, browse
+the archives, and restore one back into the sidebar.
+
+Decisions: replaces the old soft "Archive Review" (one meaning of archive);
+documents outside the worktree are bundled as copies and written back on
+restore only when the original is missing; git groups archive their whole
+unit folder (clone + worktree) for an exact restore.
+
+## Models
+- [x] `GroupArchive` manifest: the group subtree's `WorkUnit` records, a
+      `SavedView` of their tabs (documents, terminals, browsers, file
+      browsers), their Discuss conversations, and size/date metadata
+- [x] `ArchiveStore` (Models/): owns `Archives/` — `<id>.tar.gz` payload
+      (worktree folders + manifest) beside a `<id>.json` sidecar the browser
+      lists without unpacking; tar runs off the main actor through an
+      injectable runner (like `GitRunner`)
+- [x] `WorkUnitStore`: subtree lookup, remove a subtree's records and
+      managed folders, re-add restored records (top level if the old parent
+      is gone)
+- [x] `DocumentStore`: snapshot the tabs in a set of groups, close them,
+      and add them back from a snapshot (reusing the saved-view restore
+      helpers)
+- [x] `ChatStore`: export / remove / import conversations by key
+- [x] Archive every discussion in the subtree: each group's Discuss thread
+      and each nested document's (keyed by path); the browser lists both
+- [x] Archiving refuses while a document in the group has unsaved edits
+- [x] Restore extracts to staging first, refuses if a target folder already
+      exists, and only deletes the archive after everything is back
+
+- [x] Remove the soft archive (`archivedAt`, archive/unarchive, the
+      "Archived Work Units" section); old records decode as active groups
+- [x] Bundle copies of documents outside the subtree's worktrees; restore
+      writes one back only when its path is missing
+
+## Views
+- [x] "Archive Group…" in the group context menu, with a confirmation that
+      says shells end and worktrees leave the disk
+- [x] Archives browser (window from the menu bar + sidebar entry): list with
+      title, date, size and counts; contents tree of the selected archive;
+      Restore, Reveal in Finder, Delete… (confirmed)
+- [x] Busy state while compressing/extracting; failures shown with git/tar's
+      reason
+
+## Tests
+- [x] Round trip with real tar: records, worktree files, tabs and chats come
+      back; the archive is removed
+- [x] Unsaved documents block archiving
+- [x] Restore conflict keeps the archive and changes nothing
+- [x] Restored group whose parent is gone lands at the top level
+- [x] Archives listed from sidecars on init; delete removes both files
+
+## Verify
+- [x] `swift build` (only the pre-existing `DocumentStore.swift:131` warning)
+- [x] `swift test` — 339 tests pass (250 app / 27 suites, 62 kit, 27 chat)
+- [x] A real clone + worktree with an uncommitted change survives the
+      tar round trip (`git status` and `git worktree list` intact)
+- [ ] Manual: archive a group, browse it, restore it (not run: the dev
+      build shares the real Application Support data)

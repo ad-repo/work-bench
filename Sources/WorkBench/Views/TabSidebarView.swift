@@ -423,6 +423,7 @@ struct TabSidebarView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var chat: ChatStore
     @EnvironmentObject private var options: ViewOptions
+    @Environment(\.openWindow) private var openWindow
 
     @AppStorage(ChatPanel.visibleKey) private var chatVisible = true
 
@@ -575,7 +576,7 @@ struct TabSidebarView: View {
                     // terminals and browsers sit under it in the tree, one
                     // disclosure group per work unit. Groups can hold other
                     // groups, so the rows render recursively.
-                    ForEach(workUnits.topLevelActiveUnits) { unit in
+                    ForEach(workUnits.topLevelUnits) { unit in
                         workUnitRow(unit)
                     }
                     ForEach(openItems) { item in
@@ -586,16 +587,6 @@ struct TabSidebarView: View {
                             .contextMenu {
                                 sidebarContextMenu(for: item)
                             }
-                    }
-                }
-                if !workUnits.archivedUnits.isEmpty {
-                    Section("Archived Work Units") {
-                        ForEach(workUnits.archivedUnits) { unit in
-                            // Archived rows keep their tabs but not their
-                            // child groups: those fall back to the top-level
-                            // active list above.
-                            workUnitRow(unit, includesChildUnits: false)
-                        }
                     }
                 }
             }
@@ -610,16 +601,14 @@ struct TabSidebarView: View {
     /// nested groups, documents, terminals and browser tabs, and whose label
     /// offers another terminal in the worktree. The return type is erased
     /// because the row renders itself recursively for nested groups.
-    private func workUnitRow(_ unit: WorkUnit, includesChildUnits: Bool = true) -> AnyView {
+    private func workUnitRow(_ unit: WorkUnit) -> AnyView {
         let dropTarget = Binding(
             get: { dropTargetUnitID == unit.id },
             set: { dropTargetUnitID = $0 ? unit.id : nil }
         )
         return AnyView(DisclosureGroup(isExpanded: unitExpansion(unit.id)) {
-            if includesChildUnits {
-                ForEach(workUnits.childUnits(of: unit.id)) { child in
-                    workUnitRow(child)
-                }
+            ForEach(workUnits.childUnits(of: unit.id)) { child in
+                workUnitRow(child)
             }
             SidebarRow(item: .groupChat(unit),
                        renaming: renaming,
@@ -712,6 +701,14 @@ struct TabSidebarView: View {
             HStack(spacing: 8) {
                 newMenu
                 openFileButton
+                Button {
+                    openWindow(id: ArchivesView.windowID)
+                } label: {
+                    Image(systemName: "archivebox")
+                }
+                .buttonStyle(.plain)
+                .help("Browse and restore archived groups")
+                .accessibilityLabel("Show archives")
             }
             HStack(spacing: 8) {
                 saveViewButton
@@ -1581,6 +1578,8 @@ private struct SidebarColorPicker: View {
 private struct SidebarContextMenu: View {
     @EnvironmentObject private var store: DocumentStore
     @EnvironmentObject private var workUnits: WorkUnitStore
+    @EnvironmentObject private var archives: ArchiveStore
+    @EnvironmentObject private var chat: ChatStore
     let item: SidebarItem
     let renaming: SidebarTitleRenaming
     /// Presents the New Work sheet with the created unit nested inside the
@@ -1654,21 +1653,12 @@ private struct SidebarContextMenu: View {
 
         Divider()
         Menu("Labels") { GroupLabelMenuItems(unit: unit) }
+        Button("Archive Group…") {
+            confirmArchive(unit, archives: archives, workUnits: workUnits,
+                           documents: store, chats: chat)
+        }
         if actions.showsGroupManagement {
             Button("Delete Group…", role: .destructive) { confirmDelete(unit) }
-        }
-        if actions.showsArchive {
-            Divider()
-            if unit.isArchived {
-                Button("Restore Review") {
-                    workUnits.unarchive(unit.id)
-                    workUnits.select(unit.id)
-                }
-            } else {
-                Button("Archive Review") {
-                    workUnits.archive(unit.id)
-                }
-            }
         }
     }
 
@@ -1768,7 +1758,6 @@ struct NestMenuActions: Equatable {
     var showsGroupAdd = false
     var showsWorktreeActions = false
     var showsGroupManagement = false
-    var showsArchive = false
 
     static func `for`(_ unit: WorkUnit, canOpenSourceInBrowser: Bool) -> Self {
         let hasWorktree = unit.hasWorktree
@@ -1776,8 +1765,7 @@ struct NestMenuActions: Equatable {
             showsOpenSource: hasWorktree && canOpenSourceInBrowser,
             showsGroupAdd: !hasWorktree,
             showsWorktreeActions: hasWorktree,
-            showsGroupManagement: !hasWorktree,
-            showsArchive: hasWorktree)
+            showsGroupManagement: !hasWorktree)
     }
 }
 
