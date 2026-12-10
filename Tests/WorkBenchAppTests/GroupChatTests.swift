@@ -235,4 +235,40 @@ struct GroupChatTests {
         restored.restoreSession(defaults: defaults)
         #expect(restored.selectedChatWorkUnitID == unit.id)
     }
+
+    @Test("turning page fetching off drops the tool but keeps tab context")
+    func groupRequestWithoutPageFetching() async throws {
+        let fixture = ChatFixture()
+        fixture.settings.groupPageFetching = false
+        fixture.recorder.handler = { _ in StreamRecorder.immediate(["ok"]) }
+        let scope = ChatScope.workUnit(id: UUID(), name: "repo")
+        let page = ChatContextBrowserPage(
+            id: UUID(), title: "Pull request", url: "https://example.com/owner/repo/pull/1")
+        let context = ChatContext(browserPages: [page])
+
+        fixture.chat.send("What does the pull request say?", in: scope, context: context)
+        #expect(await waitUntil { !fixture.chat.conversation(for: scope.id).isStreaming })
+
+        let request = try #require(fixture.recorder.requests.first)
+        #expect(request.fetchableURLs.isEmpty)
+        #expect(request.system?.contains(page.url) == true)
+        #expect(request.system?.contains("fetch_url") == false)
+        #expect(request.system?.contains("not available") == true)
+    }
+
+    @Test("a rejected tool request turns page fetching off for later messages")
+    func toolRejectionDisablesPageFetching() async {
+        let fixture = ChatFixture()
+        fixture.recorder.handler = { request in
+            request.onToolsRejected?()
+            return StreamRecorder.immediate(["ok"])
+        }
+        let scope = ChatScope.workUnit(id: UUID(), name: "repo")
+        let page = ChatContextBrowserPage(
+            id: UUID(), title: "Pull request", url: "https://example.com/owner/repo/pull/1")
+
+        fixture.chat.send("Hello", in: scope, context: ChatContext(browserPages: [page]))
+
+        #expect(await waitUntil { !fixture.settings.groupPageFetching })
+    }
 }

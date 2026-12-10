@@ -1652,6 +1652,17 @@ private struct SidebarContextMenu: View {
         }
 
         Divider()
+        Button(unit.baseFolderPath == nil ? "Set Base Folder…" : "Change Base Folder…") {
+            if let path = GroupBaseFolderPicker.choose(startingAt: unit.baseFolderPath) {
+                workUnits.setBaseFolder(path, for: unit.id)
+            }
+        }
+        if let baseFolderPath = unit.baseFolderPath {
+            Button("Reveal Base Folder in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: baseFolderPath)])
+            }
+            Button("Clear Base Folder") { workUnits.setBaseFolder(nil, for: unit.id) }
+        }
         Menu("Labels") { GroupLabelMenuItems(unit: unit) }
         Button("Archive Group…") {
             confirmArchive(unit, archives: archives, workUnits: workUnits,

@@ -93,14 +93,20 @@ struct ReviewOverviewView: View {
             } else {
                 factRow(sourceLabel, value: unit.sourceURL.absoluteString, action: nil)
             }
-            if let issue = unit.issueReference, !issue.isEmpty {
-                factRow("Linked issue", value: issue, action: nil)
-            }
             if unit.hasWorktree {
                 factRow("Worktree", value: unit.worktreePath,
                         help: "Reveal the worktree in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([unit.worktreeURL])
                 }
+            }
+        }
+        if let issue = unit.issueReference, !issue.isEmpty {
+            factRow("Linked issue", value: issue, action: nil)
+        }
+        if let baseFolderPath = unit.baseFolderPath {
+            factRow("Base folder", value: baseFolderPath,
+                    help: "Reveal the base folder in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: baseFolderPath)])
             }
         }
     }
@@ -174,6 +180,25 @@ struct ReviewOverviewView: View {
                     }
                     .menuStyle(.borderlessButton)
                 }
+                Menu {
+                    Button(unit.baseFolderPath == nil ? "Set Base Folder…" : "Change Base Folder…") {
+                        promptForBaseFolder()
+                    }
+                    if unit.baseFolderPath != nil {
+                        Divider()
+                        Button("Reveal in Finder") {
+                            if let url = unit.baseFolderURL {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                        Button("Clear Base Folder") {
+                            workUnits.setBaseFolder(nil, for: unit.id)
+                        }
+                    }
+                } label: {
+                    Label("Base Folder", systemImage: "folder")
+                }
+                .menuStyle(.borderlessButton)
             }
             HStack(spacing: 12) {
                 if unit.hasWorktree {
@@ -231,6 +256,14 @@ struct ReviewOverviewView: View {
         // The same in-app tab "New Browser in Worktree" opens, nested under
         // the unit — not a second, external routing for the same source page.
         store.openBrowserTab(url: unit.sourceURL, workUnitID: unit.id)
+    }
+
+    /// Asks for a new base folder and records it on the group. Cancelling
+    /// leaves the current folder in place.
+    private func promptForBaseFolder() {
+        if let path = GroupBaseFolderPicker.choose(startingAt: unit.baseFolderPath) {
+            workUnits.setBaseFolder(path, for: unit.id)
+        }
     }
 
     private func promptForRename() {
