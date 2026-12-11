@@ -165,13 +165,65 @@ private struct TerminalPaneContent: View {
     }
 }
 
-/// Bridges the session's long-lived terminal view into SwiftUI.
+/// Bridges the session's long-lived terminal view into SwiftUI, wrapping it in
+/// a drop target so files dragged onto the console insert their paths instead
+/// of being opened as documents by the window's drop handler.
 private struct TerminalHostingView: NSViewRepresentable {
     let session: TerminalSession
 
-    func makeNSView(context: Context) -> LocalProcessTerminalView {
-        session.view
+    func makeNSView(context: Context) -> TerminalDropContainer {
+        TerminalDropContainer(terminal: session.view)
     }
 
-    func updateNSView(_ terminalView: LocalProcessTerminalView, context: Context) {}
+    func updateNSView(_ terminalView: TerminalDropContainer, context: Context) {}
+}
+
+/// Hosts a terminal view and accepts file drops, sending shell-quoted paths to
+/// the running shell. Registering for file URLs also makes this the deepest
+/// drag destination under the pointer, so the window-level "drop to open"
+/// handler no longer steals drops aimed at the console.
+private final class TerminalDropContainer: NSView {
+    private let terminal: LocalProcessTerminalView
+
+    init(terminal: LocalProcessTerminalView) {
+        self.terminal = terminal
+        super.init(frame: .zero)
+        terminal.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(terminal)
+        NSLayoutConstraint.activate([
+            terminal.leadingAnchor.constraint(equalTo: leadingAnchor),
+            terminal.trailingAnchor.constraint(equalTo: trailingAnchor),
+            terminal.topAnchor.constraint(equalTo: topAnchor),
+            terminal.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// The file URLs in the drag, if it carries any.
+    private func fileURLs(from info: NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return (info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                    options: options) as? [URL]) ?? []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(from: sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(from: sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(from: sender)
+        guard !urls.isEmpty else { return false }
+        terminal.send(txt: TerminalDropText.shellArguments(for: urls))
+        window?.makeFirstResponder(terminal)
+        return true
+    }
 }

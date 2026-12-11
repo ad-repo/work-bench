@@ -221,4 +221,38 @@ struct DocumentEditingTests {
 
         #expect(store.selectedDocument?.editorMode == .source)
     }
+
+    @Test("a dropped picture is not opened as a text document")
+    func binaryFileIsNotOpened() throws {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("editing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let picture = directory.appendingPathComponent("photo.png")
+        // PNG signature plus a NUL byte, as a real image would carry.
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
+            .write(to: picture)
+
+        store.open(url: picture)
+
+        #expect(store.documents.isEmpty)
+        #expect(store.selectedDocument == nil)
+    }
+
+    @Test("a legacy Latin-1 text file still opens")
+    func latin1TextStillOpens() throws {
+        let store = makeStore()
+        defer { store.closeAll() }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("editing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("legacy.md")
+        // "café" with a Latin-1 é and no NUL byte.
+        try Data([0x63, 0x61, 0x66, 0xE9]).write(to: url)
+
+        store.open(url: url)
+
+        #expect(store.selectedDocument?.markdown == "café")
+    }
 }
