@@ -241,9 +241,11 @@ final class ChatStore: ObservableObject {
 
         // A document chat has no nest to borrow browser content from, and the
         // context toggle turns all attached material off. Either way, no URLs
-        // means no fetch tool is advertised to the model.
+        // means no fetch tool is advertised to the model. Page fetching can
+        // also be switched off for endpoints that reject tool calls.
+        let pageFetchingEnabled = settings.groupPageFetching
         var fetchableURLs: [String] = []
-        if case .workUnit = scope, settings.includeDocument {
+        if case .workUnit = scope, settings.includeDocument, pageFetchingEnabled {
             fetchableURLs = context.browserPages.map(\.url)
         }
 
@@ -251,11 +253,19 @@ final class ChatStore: ObservableObject {
             model: settings.resolvedModel,
             baseURL: settings.resolvedBaseURL,
             apiKey: apiKey,
-            system: systemPrompt(scope: scope, context: context, prompt: prompt),
+            system: systemPrompt(scope: scope,
+                                 context: context,
+                                 prompt: prompt,
+                                 pageFetchingEnabled: pageFetchingEnabled),
             turns: LLMClient.coalescing(conversation.messages.map {
                 LLMClient.Turn(role: $0.role.rawValue, content: $0.text)
             }),
-            fetchableURLs: fetchableURLs
+            fetchableURLs: fetchableURLs,
+            onToolsRejected: { [settings] in
+                // The endpoint refused the fetch tool; remember that so later
+                // messages skip it rather than paying for a failed round trip.
+                Task { @MainActor in settings.groupPageFetching = false }
+            }
         )
 
         startStreaming(request, in: conversationID)
@@ -384,8 +394,12 @@ final class ChatStore: ObservableObject {
     /// The prompt preamble: how to answer, plus whatever context the scope
     /// allows. Group chats get every open document and browser tab in the
     /// work unit, plus on-demand access to worktree files and the listed
-    /// browser URLs. Document chats get only their own document.
-    private func systemPrompt(scope: ChatScope, context: ChatContext, prompt: String) -> String {
+    /// browser URLs when page fetching is enabled. Document chats get only
+    /// their own document.
+    private func systemPrompt(scope: ChatScope,
+                              context: ChatContext,
+                              prompt: String,
+                              pageFetchingEnabled: Bool) -> String {
         let subject: String
         switch scope {
         case .document(let path, let name):
@@ -413,7 +427,8 @@ final class ChatStore: ObservableObject {
         // another nest's content into a single-document conversation.
         if case .workUnit = scope {
             if !context.browserPages.isEmpty {
-                sections.append(Self.browserContextBlock(context.browserPages))
+                sections.append(Self.browserContextBlock(context.browserPages,
+                                                         fetchingEnabled: pageFetchingEnabled))
             }
             if let rootPath = context.worktreeRootPath {
                 sections.append(worktreeContext(rootPath: rootPath, prompt: prompt))
@@ -425,17 +440,24 @@ final class ChatStore: ObservableObject {
         return preamble
     }
 
-    /// Lists the group's browser tabs and the exact URLs the fetch tool will
-    /// accept. The model is told to ask for a page rather than guess at its
-    /// contents, and cannot name a URL that is not in this block.
-    private static func browserContextBlock(_ pages: [ChatContextBrowserPage]) -> String {
+    /// Lists the group's browser tabs and, when fetching is enabled, the exact
+    /// URLs the fetch tool will accept. The model is told to ask for a page
+    /// rather than guess at its contents, and cannot name a URL that is not in
+    /// this block. With fetching off the URLs stay useful context, but the
+    /// model is told page text is unavailable so it does not try to recall it.
+    private static func browserContextBlock(_ pages: [ChatContextBrowserPage],
+                                            fetchingEnabled: Bool) -> String {
         var block = "Browser tabs open in this group:\n<browser-tabs>\n"
         for page in pages {
             block += "- \"\(page.title)\" — \(page.url)\n"
         }
         block += "</browser-tabs>\n"
-        block += "Call fetch_url with one exact URL from this list when you need that page's current text. "
-        block += "Do not invent URLs or fetch pages outside this list."
+        if fetchingEnabled {
+            block += "Call fetch_url with one exact URL from this list when you need that page's current text. "
+            block += "Do not invent URLs or fetch pages outside this list."
+        } else {
+            block += "Page text is not available in this chat; ask the user to paste the part of a page you need."
+        }
         return block
     }
 

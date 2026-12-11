@@ -12,6 +12,7 @@ struct ChatSettingsTests {
         #expect(settings.baseURL == "")
         #expect(settings.model == "")
         #expect(settings.includeDocument)
+        #expect(settings.groupPageFetching)
         #expect(settings.resolvedBaseURL == ChatSettings.defaultBaseURL)
         #expect(settings.resolvedModel == ChatSettings.defaultModel)
     }
@@ -46,10 +47,12 @@ struct ChatSettingsTests {
         first.baseURL = "https://example.test/v1"
         first.model = "custom-model"
         first.includeDocument = false
+        first.groupPageFetching = false
 
         let second = ChatSettings(defaults: defaults)
         #expect(second.baseURL == "https://example.test/v1")
         #expect(second.model == "custom-model")
         #expect(!second.includeDocument)
+        #expect(!second.groupPageFetching)
     }
 }

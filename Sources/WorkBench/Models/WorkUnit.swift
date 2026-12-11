@@ -96,6 +96,11 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// render at the sidebar's top level. Missing in records saved before
     /// nested groups existed.
     var parentID: WorkUnit.ID?
+    /// The folder tabs opened with this group start from — terminals, file
+    /// browsers, new Markdown files and the Open panel. Nil means the
+    /// worktree (for git-backed units) or the home folder. Missing in records
+    /// saved before base folders existed.
+    var baseFolderPath: String?
     /// An optional sidebar tint the user picked for this group.
     var colorHex: String?
     /// When the group was created.
@@ -110,7 +115,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
          createdAt: Date = Date(),
-         parentID: WorkUnit.ID? = nil) {
+         parentID: WorkUnit.ID? = nil,
+         baseFolderPath: String? = nil) {
         self.id = id
         self.sourceURL = sourceURL
         self.kind = kind
@@ -121,6 +127,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.colorHex = colorHex
         self.createdAt = createdAt
         self.parentID = parentID
+        self.baseFolderPath = baseFolderPath
     }
 
     /// Creates an empty grouping with no repository, worktree or panes.
@@ -129,16 +136,20 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
          createdAt: Date = Date(),
-         parentID: WorkUnit.ID? = nil) {
+         parentID: WorkUnit.ID? = nil,
+         issueReference: String? = nil,
+         baseFolderPath: String? = nil) {
         self.init(id: id,
                   sourceURL: Self.emptySourceURL,
                   kind: .group,
+                  issueReference: issueReference,
                   title: title,
                   worktreePath: "",
                   labelIDs: labelIDs,
                   colorHex: colorHex,
                   createdAt: createdAt,
-                  parentID: parentID)
+                  parentID: parentID,
+                  baseFolderPath: baseFolderPath)
     }
 
     /// Reads records saved before clone and empty groups existed: they are all
@@ -154,6 +165,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
         colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
         parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
+        baseFolderPath = try container.decodeIfPresent(String.self, forKey: .baseFolderPath)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
 
@@ -167,6 +179,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case labelIDs
         case colorHex
         case parentID
+        case baseFolderPath
         case createdAt
     }
 
@@ -176,4 +189,23 @@ struct WorkUnit: Identifiable, Codable, Equatable {
 
     /// Whether this group has a worktree that can host panes and file access.
     var hasWorktree: Bool { kind != .group && !worktreePath.isEmpty }
+
+    /// The base folder as a URL, without checking that it still exists.
+    var baseFolderURL: URL? {
+        baseFolderPath.map { URL(fileURLWithPath: $0) }
+    }
+
+    /// The folder new tabs opened with this group start from: the base folder
+    /// when it is set and still exists, otherwise the worktree. Nil means the
+    /// caller falls back to the home folder. Checking existence keeps a
+    /// deleted base folder from breaking every new tab.
+    var browsingRootURL: URL? {
+        let candidates = [baseFolderURL, hasWorktree ? worktreeURL : nil]
+        return candidates.compactMap { $0 }.first { url in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path,
+                                                 isDirectory: &isDirectory)
+                && isDirectory.boolValue
+        }
+    }
 }

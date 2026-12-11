@@ -206,12 +206,31 @@ final class QueueStubURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+/// Records a sendable callback from the streaming client without a data race.
+final class CallbackFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var raised = false
+
+    var isRaised: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return raised
+    }
+
+    func raise() {
+        lock.lock()
+        raised = true
+        lock.unlock()
+    }
+}
+
 @Suite("Fetch tool streaming", .serialized)
 struct LLMFetchToolTests {
 
     private let allowedURL = "https://example.com/page"
 
-    private func request() -> LLMClient.Request {
+    private func request(fetchToolEnabled: Bool = true,
+                         onToolsRejected: (@Sendable () -> Void)? = nil) -> LLMClient.Request {
         LLMClient.Request(
             model: "test-model",
             baseURL: "https://api.openai.com/v1",
@@ -219,9 +238,11 @@ struct LLMFetchToolTests {
             system: "Use fetch_url for the listed page.",
             turns: [.init(role: "user", content: "What does the page say?")],
             fetchableURLs: [allowedURL],
+            fetchToolEnabled: fetchToolEnabled,
             fetcher: LLMClient.URLFetcher { url, _ in
                 "Fetched \(url.absoluteString): The page says hello."
-            }
+            },
+            onToolsRejected: onToolsRejected
         )
     }
 
@@ -321,5 +342,63 @@ struct LLMFetchToolTests {
         #expect(text == "I can only use the group's browser tabs.")
         let messages = try #require(try body(at: 1)["messages"] as? [[String: Any]])
         #expect((messages.last?["content"] as? String)?.contains("not one of this group") == true)
+    }
+
+    @Test("turning the tool off never advertises it")
+    func toolOffOmitsTools() async throws {
+        QueueStubURLProtocol.reset(to: [
+            (200, sse(#"""
+            data: {"choices":[{"delta":{"content":"No tools needed."}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """#))
+        ])
+        defer { QueueStubURLProtocol.reset(to: []) }
+
+        var text = ""
+        for try await chunk in LLMClient.stream(request(fetchToolEnabled: false),
+                                                session: QueueStubURLProtocol.makeSession()) {
+            text += chunk
+        }
+
+        #expect(text == "No tools needed.")
+        let sent = try body(at: 0)
+        #expect(sent["tools"] == nil)
+    }
+
+    @Test("a rejected tool request retries without tools and reports it")
+    func retriesWithoutTools() async throws {
+        QueueStubURLProtocol.reset(to: [
+            (400, #"{"error":{"message":"This model does not support tools."}}"#),
+            (200, sse(#"""
+            data: {"choices":[{"delta":{"content":"Plain answer."}}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """#))
+        ])
+        defer { QueueStubURLProtocol.reset(to: []) }
+        let rejected = CallbackFlag()
+
+        var text = ""
+        for try await chunk in LLMClient.stream(
+            request(onToolsRejected: { rejected.raise() }),
+            session: QueueStubURLProtocol.makeSession()
+        ) {
+            text += chunk
+        }
+
+        #expect(text == "Plain answer.")
+        #expect(rejected.isRaised)
+        #expect(QueueStubURLProtocol.requests.count == 2)
+        let firstBody = try body(at: 0)
+        let retryBody = try body(at: 1)
+        #expect(firstBody["tools"] != nil)
+        #expect(retryBody["tools"] == nil)
     }
 }

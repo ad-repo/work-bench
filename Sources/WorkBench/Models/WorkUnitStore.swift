@@ -128,20 +128,65 @@ final class WorkUnitStore: ObservableObject {
 
     /// Creates an empty group that organizes open files without a repository
     /// or worktree, selects it and persists it with the other groups. A
-    /// `parentID` nests the new group inside another one.
+    /// `parentID` nests the new group inside another one; `issueReference`
+    /// links its Jira/GitHub issue, and `baseFolderPath` is the folder new
+    /// tabs in the group start from.
     @discardableResult
     func createGroup(title: String,
                      labelIDs: [UUID] = [],
-                     parentID: WorkUnit.ID? = nil) -> WorkUnit {
+                     parentID: WorkUnit.ID? = nil,
+                     issueReference: String? = nil,
+                     baseFolderPath: String? = nil) -> WorkUnit {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let issue = issueReference?.trimmingCharacters(in: .whitespacesAndNewlines)
         let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
                             labelIDs: labelIDs,
                             createdAt: now(),
-                            parentID: parentID)
+                            parentID: parentID,
+                            issueReference: (issue?.isEmpty == true) ? nil : issue,
+                            baseFolderPath: Self.normalizedBaseFolder(baseFolderPath))
         units.append(unit)
         selectedWorkUnitID = unit.id
         persist()
         return unit
+    }
+
+    /// Points a group's new tabs at a different base folder. A nil or blank
+    /// path clears it, returning new tabs to the worktree or home folder.
+    func setBaseFolder(_ path: String?, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        let normalized = Self.normalizedBaseFolder(path)
+        guard units[index].baseFolderPath != normalized else { return }
+        units[index].baseFolderPath = normalized
+        persist()
+    }
+
+    /// Creates an empty folder under the reviews folder for a new group and
+    /// returns its path, mirroring how a clone or pull request gets a managed
+    /// worktree folder. The name is the group title plus a short unique suffix.
+    /// The folder belongs to the user: deleting the group leaves it on disk.
+    func createGroupFolder(named title: String) throws -> URL {
+        let directory = reviewsDirectory.appendingPathComponent(
+            Self.groupFolderName(for: title), isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    /// A filesystem-safe, unique folder name for a new group, e.g.
+    /// `release-notes-1a2b3c4d`.
+    private static func groupFolderName(for title: String) -> String {
+        let slug = title.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let base = slug.isEmpty ? "group" : String(slug.prefix(40))
+        return "\(base)-\(String(UUID().uuidString.prefix(8)).lowercased())"
+    }
+
+    /// Trims a chosen folder path and treats blank input as "no base folder".
+    private static func normalizedBaseFolder(_ path: String?) -> String? {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
     }
 
     /// Renames a group, ignoring blank input so a row never loses its title.

@@ -836,3 +836,58 @@ unit folder (clone + worktree) for an exact restore.
       tar round trip (`git status` and `git worktree list` intact)
 - [ ] Manual: archive a group, browse it, restore it (not run: the dev
       build shares the real Application Support data)
+
+# Untitled Items: Group Base Folders, Issue Links, Discuss Tool Fallback
+
+The four items in `Untitled.md`. Item 1 is already shipped: archiving a group
+removes it and its nested tabs from the sidebar, and the Archives window is
+reachable from the Window menu (⇧⌘A) and the sidebar's archive button. No
+change needed; the rest are implemented here.
+
+## Group base folders and issue links
+- [x] `WorkUnit`: optional `baseFolderPath` + issue link on empty groups,
+      backward-compatible decoding, and a `browsingRootURL` that prefers an
+      existing base folder, then the worktree
+- [x] `WorkUnitStore`: `createGroup` records the issue link and base folder;
+      `setBaseFolder` changes or clears one and persists
+- [x] New Empty Group sheet: optional Jira/GitHub issue field, base folder
+      chooser, and a "create a folder for this group" option that makes a
+      managed folder under Reviews like a clone's worktree
+- [x] `WorkUnitStore.createGroupFolder` makes that managed folder and returns
+      its path; deleting the group leaves the folder on disk
+- [x] New tabs opened with a group start in its base folder: terminal, file
+      browser, new Markdown, and the Open Files panel (`NewTabActions`, ⌘T and
+      the group Add menu)
+- [x] Sidebar nest menu and group overview: set/clear the base folder, reveal
+      it, and show the issue link and base folder on the overview
+- [x] Tests: decoding, create/change/clear, managed folder creation, browsing
+      root precedence, and the group tab actions using the base folder
+
+## Group archives
+- [x] Archived groups stay out of the tab list; the Archives window (Window
+      menu, ⇧⌘A, sidebar archive button) is the only place to browse them
+- [x] Added an explicit **Unarchive** action to the Archives window: the
+      detail button and each row's context menu restore the group, its tabs
+      and its transcripts
+
+## Group Discuss without tool-call support
+- [x] `ChatSettings.groupPageFetching` (default on) and a Settings toggle, so
+      models that reject tools can be used with group Discuss
+- [x] Group requests only advertise `fetch_url` when page fetching is enabled;
+      the prompt only tells the model to call it when the tool is sent
+- [x] `LLMClient` retries once without tools when the endpoint rejects them and
+      reports the rejection, so the first group message still succeeds and
+      later messages skip the tool
+- [x] Tests: enabled/disabled request shape and prompt copy, the retry without
+      tools, and the rejection callback
+
+## Verify
+- [x] `swift build` — passes (only the pre-existing `DocumentStore.swift:131`
+      main-actor warning)
+- [x] `swift test` — 352 tests pass (261 app / 28 suites, 62 kit, 29 chat)
+- [ ] Manual: create a group with an issue link and a created folder, add a
+      terminal/file browser/Markdown tab and confirm they open there; change
+      and clear the folder from the sidebar menu and overview; unarchive a
+      group from the Archives window; send a group Discuss message against a
+      model that rejects tools and confirm it answers without the fetch tool
+      (not run: the dev build shares the real Application Support data)

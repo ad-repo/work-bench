@@ -2,9 +2,10 @@ import AppKit
 import MarkdownViewerKit
 import SwiftUI
 
-/// The New menu's sheet for an empty group: a name, optional labels, and no
-/// repository or worktree. Files are added later by dragging them onto the
-/// group's sidebar row. A `parent` nests the new group inside another one.
+/// The New menu's sheet for an empty group: a name, optional labels and issue
+/// link, and an optional base folder. Files are added later by dragging them
+/// onto the group's sidebar row. A `parent` nests the new group inside another
+/// one.
 struct NewGroupView: View {
     @EnvironmentObject private var workUnits: WorkUnitStore
     @EnvironmentObject private var labels: LabelStore
@@ -15,6 +16,11 @@ struct NewGroupView: View {
     let parent: WorkUnit?
 
     @State private var title = ""
+    @State private var issueReference = ""
+    @State private var baseFolderPath: String?
+    /// Whether the app should create a fresh folder for the group instead of
+    /// using an existing one, mirroring how a clone gets its worktree.
+    @State private var createsBaseFolder = false
     @State private var selectedLabelIDs: Set<UUID> = []
     @State private var errorMessage: String?
 
@@ -34,6 +40,14 @@ struct NewGroupView: View {
                 TextField("e.g. Release notes", text: $title)
                     .textFieldStyle(.roundedBorder)
             }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Issue (optional)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("Jira key or GitHub issue URL", text: $issueReference)
+                    .textFieldStyle(.roundedBorder)
+            }
+            baseFolderSection
             VStack(alignment: .leading, spacing: 6) {
                 Text("Labels (optional)")
                     .font(.caption)
@@ -62,7 +76,46 @@ struct NewGroupView: View {
             }
         }
         .padding(18)
-        .frame(width: 380)
+        .frame(width: 420)
+    }
+
+    /// The optional folder every new tab in the group starts from. The user can
+    /// point at an existing folder or have the app create one for the group,
+    /// the way a clone gets a managed worktree.
+    private var baseFolderSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Base Folder (optional)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Toggle("Create a folder for this group", isOn: $createsBaseFolder)
+                .onChange(of: createsBaseFolder) { _, isOn in
+                    if isOn { baseFolderPath = nil }
+                }
+            if createsBaseFolder {
+                Text("A new folder will be created in the Reviews folder, like a worktree. New tabs in this group open there.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    Text(baseFolderPath ?? "None — new tabs open in your home folder")
+                        .font(.callout)
+                        .foregroundStyle(baseFolderPath == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button("Choose Existing…") { chooseBaseFolder() }
+                    if baseFolderPath != nil {
+                        Button("Clear") { baseFolderPath = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private func chooseBaseFolder() {
+        if let path = GroupBaseFolderPicker.choose(startingAt: baseFolderPath) {
+            baseFolderPath = path
+        }
     }
 
     private func labelBinding(for label: FileLabel) -> Binding<Bool> {
@@ -84,11 +137,22 @@ struct NewGroupView: View {
             errorMessage = "Enter a name for the group."
             return
         }
+        var folderPath = baseFolderPath
+        if createsBaseFolder {
+            do {
+                folderPath = try workUnits.createGroupFolder(named: trimmed).path
+            } catch {
+                errorMessage = "The group folder could not be created: \(error.localizedDescription)"
+                return
+            }
+        }
         // Creating a group shows its overview, not a previous group's chat.
         store.deselectChat()
         workUnits.createGroup(title: trimmed,
                               labelIDs: Array(selectedLabelIDs),
-                              parentID: parent?.id)
+                              parentID: parent?.id,
+                              issueReference: issueReference,
+                              baseFolderPath: folderPath)
         dismiss()
     }
 

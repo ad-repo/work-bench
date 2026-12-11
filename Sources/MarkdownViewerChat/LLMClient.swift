@@ -72,7 +72,15 @@ public enum LLMClient {
         /// Normalized URLs the `fetch_url` tool may read. Empty disables the
         /// tool completely, which is the default for document chats.
         public let fetchableURLs: Set<String>
+        /// Whether the `fetch_url` tool may be advertised. The allowlist above
+        /// still bounds what would be fetched when this is false; the model is
+        /// simply never offered the tool.
+        public let fetchToolEnabled: Bool
         public let fetcher: URLFetcher
+        /// Called when the endpoint rejected the advertised tool and the
+        /// request is being retried without it, so the caller can stop
+        /// advertising it on later messages.
+        public let onToolsRejected: (@Sendable () -> Void)?
 
         public init(model: String,
                     baseURL: String,
@@ -80,14 +88,18 @@ public enum LLMClient {
                     system: String?,
                     turns: [Turn],
                     fetchableURLs: [String] = [],
-                    fetcher: URLFetcher = .live) {
+                    fetchToolEnabled: Bool = true,
+                    fetcher: URLFetcher = .live,
+                    onToolsRejected: (@Sendable () -> Void)? = nil) {
             self.model = model
             self.baseURL = baseURL
             self.apiKey = apiKey
             self.system = system
             self.turns = turns
             self.fetchableURLs = Set(fetchableURLs.compactMap { LLMClient.normalizedURLString($0) })
+            self.fetchToolEnabled = fetchToolEnabled
             self.fetcher = fetcher
+            self.onToolsRejected = onToolsRejected
         }
 
         fileprivate func withTurns(_ turns: [Turn]) -> Request {
@@ -97,7 +109,23 @@ public enum LLMClient {
                     system: system,
                     turns: turns,
                     fetchableURLs: Array(fetchableURLs),
-                    fetcher: fetcher)
+                    fetchToolEnabled: fetchToolEnabled,
+                    fetcher: fetcher,
+                    onToolsRejected: onToolsRejected)
+        }
+
+        /// The same request with the fetch tool switched off, used for the
+        /// one retry when an endpoint rejects tool calls.
+        fileprivate func withFetchTool(enabled: Bool) -> Request {
+            Request(model: model,
+                    baseURL: baseURL,
+                    apiKey: apiKey,
+                    system: system,
+                    turns: turns,
+                    fetchableURLs: Array(fetchableURLs),
+                    fetchToolEnabled: enabled,
+                    fetcher: fetcher,
+                    onToolsRejected: onToolsRejected)
         }
     }
 
@@ -197,6 +225,7 @@ public enum LLMClient {
                             session: URLSession,
                             onChunk: @Sendable (String) -> Void) async throws {
         var turns = request.turns
+        var toolsEnabled = request.fetchToolEnabled
 
         for _ in 0..<maxToolRounds {
             try Task.checkCancellation()
@@ -204,23 +233,44 @@ public enum LLMClient {
             var assistantText = ""
             var finishReason: String?
 
+            let activeRequest = toolsEnabled ? request : request.withFetchTool(enabled: false)
+
             // Events are consumed as they arrive: text reaches the caller
             // immediately, while tool-call fragments accumulate in the
             // background until the response says they are complete.
-            for try await event in streamEvents(request.withTurns(turns), session: session) {
-                switch event {
-                case .text(let chunk):
-                    assistantText += chunk
-                    onChunk(chunk)
-                case .toolCallDelta(let index, let id, let name, let arguments):
-                    var call = partialCalls[index] ?? PartialToolCall()
-                    if let id { call.id = id }
-                    if let name { call.name += name }
-                    if let arguments { call.arguments += arguments }
-                    partialCalls[index] = call
-                case .finish(let reason):
-                    finishReason = reason
+            do {
+                for try await event in streamEvents(activeRequest.withTurns(turns), session: session) {
+                    switch event {
+                    case .text(let chunk):
+                        assistantText += chunk
+                        onChunk(chunk)
+                    case .toolCallDelta(let index, let id, let name, let arguments):
+                        var call = partialCalls[index] ?? PartialToolCall()
+                        if let id { call.id = id }
+                        if let name { call.name += name }
+                        if let arguments { call.arguments += arguments }
+                        partialCalls[index] = call
+                    case .finish(let reason):
+                        finishReason = reason
+                    }
                 }
+            } catch {
+                // Some smaller, self-hosted models reject the `tools` field
+                // outright. The tool is an optional extra, so retry the same
+                // turn once without it and remember that this endpoint does not
+                // accept tools. Only safe before any text has streamed and
+                // before tool results are part of the history.
+                if toolsEnabled,
+                   assistantText.isEmpty,
+                   partialCalls.isEmpty,
+                   !turns.contains(where: { $0.role == "tool" }),
+                   !Task.isCancelled,
+                   isToolRejection(error) {
+                    toolsEnabled = false
+                    request.onToolsRejected?()
+                    continue
+                }
+                throw error
             }
 
             let calls = partialCalls.keys.sorted().map { index -> ToolCall in
@@ -229,7 +279,7 @@ public enum LLMClient {
                                 name: partial.name,
                                 arguments: partial.arguments)
             }
-            guard finishReason == "tool_calls", !calls.isEmpty else { return }
+            guard toolsEnabled, finishReason == "tool_calls", !calls.isEmpty else { return }
 
             turns.append(Turn(role: "assistant", content: assistantText, toolCalls: calls))
             for call in calls {
@@ -239,6 +289,21 @@ public enum LLMClient {
         }
 
         throw ClientError.tooManyFetches
+    }
+
+    /// Whether an HTTP failure reads as "this endpoint does not accept tool
+    /// calls" rather than a problem retrying without tools could not fix.
+    /// Deliberately conservative: the message has to mention tools or functions
+    /// and a rejection word, so auth and rate-limit failures surface unchanged.
+    static func isToolRejection(_ error: Error) -> Bool {
+        guard case ClientError.http(_, let message) = error else { return false }
+        let text = message.lowercased()
+        guard text.contains("tool") || text.contains("function") else { return false }
+        let markers = ["not support", "does not support", "doesn't support",
+                       "unsupported", "not allowed", "unrecognized", "unknown",
+                       "invalid", "unexpected", "cannot", "can't", "no such",
+                       "not available", "failed"]
+        return markers.contains { text.contains($0) }
     }
 
     private struct PartialToolCall {
@@ -361,7 +426,7 @@ public enum LLMClient {
             "stream": true,
             "messages": messages
         ]
-        if !request.fetchableURLs.isEmpty {
+        if request.fetchToolEnabled && !request.fetchableURLs.isEmpty {
             body["tools"] = [[
                 "type": "function",
                 "function": [

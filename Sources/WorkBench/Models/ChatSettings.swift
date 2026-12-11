@@ -32,6 +32,14 @@ final class ChatSettings: ObservableObject {
         didSet { defaults.set(includeDocument, forKey: Keys.includeDocument) }
     }
 
+    /// Whether a group's Discuss conversation may advertise the `fetch_url`
+    /// tool so the model can read its open browser tabs. On by default; models
+    /// that reject tool calls can turn it off, and a rejected first request
+    /// turns it off automatically.
+    @Published var groupPageFetching: Bool {
+        didSet { defaults.set(groupPageFetching, forKey: Keys.groupPageFetching) }
+    }
+
     /// Used when the user has not entered an endpoint.
     static let defaultBaseURL = "https://api.openai.com/v1"
     /// Used when the user has not entered a model.
@@ -43,6 +51,7 @@ final class ChatSettings: ObservableObject {
         static let baseURL = "chatBaseURL"
         static let model = "chatModel"
         static let includeDocument = "chatIncludeDocument"
+        static let groupPageFetching = "chatGroupPageFetching"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -51,6 +60,7 @@ final class ChatSettings: ObservableObject {
         baseURL = defaults.string(forKey: Keys.baseURL) ?? ""
         model = defaults.string(forKey: Keys.model) ?? ""
         includeDocument = defaults.object(forKey: Keys.includeDocument) as? Bool ?? true
+        groupPageFetching = defaults.object(forKey: Keys.groupPageFetching) as? Bool ?? true
     }
 
     /// The endpoint the next request will use, falling back to the default when

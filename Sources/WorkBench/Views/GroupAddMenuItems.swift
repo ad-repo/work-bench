@@ -8,15 +8,18 @@ import UniformTypeIdentifiers
 @MainActor
 enum NewTabActions {
 
-    /// Opens a terminal: in the unit's worktree when it has one, in the home
-    /// folder when it is an empty group, and top-level with no unit.
+    /// Opens a terminal in the unit's base folder when it has one, in the
+    /// worktree otherwise, in the home folder when it is an empty group without
+    /// a base folder, and top-level with no unit. A terminal in a base folder
+    /// keeps its directory title rather than the fixed worktree-console title.
     static func addTerminal(store: DocumentStore, to unit: WorkUnit?) {
-        if let unit {
-            if unit.hasWorktree {
-                store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
-            } else {
-                store.openTerminal(inGroup: unit)
-            }
+        if let unit, let root = unit.browsingRootURL {
+            store.openTerminal(in: root,
+                               workUnitID: unit.id,
+                               usesFixedTitle: root.standardizedFileURL
+                                   == unit.worktreeURL.standardizedFileURL)
+        } else if let unit {
+            store.openTerminal(inGroup: unit)
         } else {
             store.openTerminalTab()
         }
@@ -48,27 +51,23 @@ enum NewTabActions {
     }
 
     /// Opens a file browser tab directly — the same browser a clone opens —
-    /// rooted at the unit's worktree when it has one, and at the home folder
-    /// otherwise, mirroring where new terminals open.
+    /// rooted at the unit's base folder or worktree when it has one, and at the
+    /// home folder otherwise, mirroring where new terminals open.
     static func addFileBrowser(store: DocumentStore, to unit: WorkUnit?) {
-        let rootURL: URL
-        if let unit, unit.hasWorktree {
-            rootURL = unit.worktreeURL
-        } else {
-            rootURL = FileManager.default.homeDirectoryForCurrentUser
-        }
+        let rootURL = unit?.browsingRootURL ?? FileManager.default.homeDirectoryForCurrentUser
         store.openFileBrowser(rootURL: rootURL, workUnitID: unit?.id)
     }
 
-    /// Creates a Markdown file: the next free "Untitled" directly in a
-    /// worktree, or a named file wherever the user points a save panel.
+    /// Creates a Markdown file: the next free "Untitled" in the unit's base
+    /// folder or worktree, or a named file wherever the user points a save
+    /// panel when the group has no folder.
     static func addMarkdown(store: DocumentStore, to unit: WorkUnit?) {
-        if let unit, unit.hasWorktree {
+        if let unit, let rootURL = unit.browsingRootURL {
             do {
-                try store.openNewMarkdown(in: unit.worktreeURL, workUnitID: unit.id)
+                try store.openNewMarkdown(in: rootURL, workUnitID: unit.id)
             } catch {
                 showError(title: "New Markdown",
-                          message: "The file could not be created in \(unit.worktreePath): "
+                          message: "The file could not be created in \(rootURL.path): "
                             + error.localizedDescription)
             }
             return
@@ -116,6 +115,12 @@ struct NewMenuItems: View {
         Button("Clone Repository…") { presentNewWork(.clone) }
         Button("Review Pull Request…") { presentNewWork(.pullRequest) }
         Divider()
+        if let unit {
+            Button("Files…") {
+                store.presentOpenPanel(workUnitID: unit.id,
+                                       startingDirectory: unit.browsingRootURL)
+            }
+        }
         Button("New Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
         Button("New Web Browser…") { NewTabActions.addBrowser(store: store, to: unit) }
         Button("New File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
@@ -147,10 +152,33 @@ struct GroupAddMenuItems: View {
     let unit: WorkUnit
 
     var body: some View {
-        Button("Files…") { store.presentOpenPanel(workUnitID: unit.id) }
+        Button("Files…") {
+            store.presentOpenPanel(workUnitID: unit.id,
+                                   startingDirectory: unit.browsingRootURL)
+        }
         Button("New Markdown…") { NewTabActions.addMarkdown(store: store, to: unit) }
         Button("Browser Tab…") { NewTabActions.addBrowser(store: store, to: unit) }
         Button("Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
         Button("File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
+    }
+}
+
+/// Asks the user to pick a group's base folder. Shared by the New Empty Group
+/// sheet, the sidebar context menu and the group overview so all three ask for
+/// a folder the same way. Returns nil when the user cancels.
+@MainActor
+enum GroupBaseFolderPicker {
+    static func choose(startingAt path: String?) -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use Folder"
+        panel.message = "Choose the folder new tabs in this group should open in."
+        if let path {
+            panel.directoryURL = URL(fileURLWithPath: path)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return url.standardizedFileURL.path
     }
 }

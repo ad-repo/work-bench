@@ -97,6 +97,18 @@ struct ArchivesView: View {
         NavigationSplitView {
             List(archives.archives, selection: $selectedID) { archive in
                 ArchiveRow(archive: archive)
+                    .contextMenu {
+                        Button("Unarchive") { restore(archive) }
+                            .disabled(archives.activity != nil)
+                        Button("Reveal in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([archives.payloadURL(archive.id)])
+                        }
+                        Divider()
+                        Button("Delete Archive…", role: .destructive) {
+                            pendingDelete = archive
+                        }
+                        .disabled(archives.activity != nil)
+                    }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .overlay {
@@ -190,9 +202,10 @@ private struct ArchiveDetail: View {
                 }
                 Spacer()
                 Button(action: onRestore) {
-                    Label("Restore", systemImage: "arrow.uturn.backward")
+                    Label("Unarchive", systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Put this group back in the sidebar with its tabs and transcripts")
                 .disabled(archives.activity != nil)
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([archives.payloadURL(archive.id)])

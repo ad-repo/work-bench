@@ -53,6 +53,11 @@ struct SettingsView: View {
             Text("When enabled, the open document is attached to every message so the assistant can quote it.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+
+            Toggle("Let group chats read open browser tabs", isOn: $chatSettings.groupPageFetching)
+            Text("Uses a fetch tool so a group's assistant can read the tabs open with it. Turn this off for models that reject tool calls; a rejected request also turns it off automatically.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
     }
 

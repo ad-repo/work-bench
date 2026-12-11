@@ -352,44 +352,50 @@ final class DocumentStore: ObservableObject {
         openTerminal(in: FileManager.default.homeDirectoryForCurrentUser)
     }
 
-    /// Opens a terminal tab nested under a group in the user's home folder.
-    /// Empty groups have no worktree, but can still organize a terminal
-    /// explicitly added from their context menu.
+    /// Opens a terminal tab nested under a group: in the group's base folder
+    /// when it has one, otherwise in the user's home folder. Empty groups have
+    /// no worktree, but can still organize a terminal explicitly added from
+    /// their menu.
     @discardableResult
     func openTerminal(inGroup unit: WorkUnit) -> TerminalTab {
-        openTerminal(in: FileManager.default.homeDirectoryForCurrentUser,
+        openTerminal(in: unit.browsingRootURL ?? FileManager.default.homeDirectoryForCurrentUser,
                      workUnitID: unit.id,
                      usesFixedTitle: false)
     }
 
-    /// Opens a terminal tab in the active review work unit's worktree — the
+    /// Opens a terminal tab in the active unit's base folder or worktree — the
     /// selected unit, or the unit the visible terminal belongs to — or, with
     /// no active unit, wherever `openTerminalTab()` would. The single place
     /// the "where a new terminal opens" rule lives; the ⌘T menu item and
     /// the sidebar's New Terminal button both go through it.
     @discardableResult
     func openTerminalInActiveWorkUnit(workUnits: WorkUnitStore) -> TerminalTab {
-        if let unit = activeWorkUnit(workUnits) {
-            return openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
+        if let unit = activeWorkUnit(workUnits), let root = unit.browsingRootURL {
+            return openTerminal(in: root,
+                                workUnitID: unit.id,
+                                usesFixedTitle: root.standardizedFileURL
+                                    == unit.worktreeURL.standardizedFileURL)
         }
         return openTerminalTab()
     }
 
-    /// The worktree-backed unit a new terminal belongs to: the selected one,
-    /// or the unit the visible terminal, browser or file browser is nested in.
-    /// Empty groups organize files only, so they never own a terminal.
+    /// The unit a new terminal belongs to: the selected one, or the unit the
+    /// visible terminal, browser or file browser is nested in. A unit qualifies
+    /// when it has a base folder or a worktree to open in; empty groups without
+    /// either organize files only.
     private func activeWorkUnit(_ workUnits: WorkUnitStore) -> WorkUnit? {
-        func worktreeUnit(_ unit: WorkUnit?) -> WorkUnit? {
-            unit?.hasWorktree == true ? unit : nil
+        func browsingUnit(_ unit: WorkUnit?) -> WorkUnit? {
+            guard let unit, unit.browsingRootURL != nil else { return nil }
+            return unit
         }
-        if let unit = worktreeUnit(workUnits.activeUnit(forSelectedTerminal: selectedTerminal)) {
+        if let unit = browsingUnit(workUnits.activeUnit(forSelectedTerminal: selectedTerminal)) {
             return unit
         }
         if let id = selectedBrowser?.workUnitID {
-            return worktreeUnit(workUnits.unit(id))
+            return browsingUnit(workUnits.unit(id))
         }
         guard let id = selectedFileBrowser?.workUnitID else { return nil }
-        return worktreeUnit(workUnits.unit(id))
+        return browsingUnit(workUnits.unit(id))
     }
 
     /// Selects an open pane after the visible one closes: terminal first,
@@ -729,14 +735,17 @@ final class DocumentStore: ObservableObject {
     // MARK: - Opening
 
     /// Shows the file-open panel and opens the chosen files, nesting them
-    /// under `workUnitID` when the caller is adding to a group.
-    func presentOpenPanel(workUnitID: WorkUnit.ID? = nil) {
+    /// under `workUnitID` when the caller is adding to a group. A group's base
+    /// folder becomes the panel's starting location.
+    func presentOpenPanel(workUnitID: WorkUnit.ID? = nil,
+                          startingDirectory: URL? = nil) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowedContentTypes = Self.markdownContentTypes + [.plainText]
         panel.prompt = workUnitID == nil ? "Open" : "Add to Group"
+        panel.directoryURL = startingDirectory
         if panel.runModal() == .OK {
             open(urls: panel.urls, workUnitID: workUnitID)
         }
