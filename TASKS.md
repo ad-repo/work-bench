@@ -891,3 +891,45 @@ change needed; the rest are implemented here.
       group from the Archives window; send a group Discuss message against a
       model that rejects tools and confirm it answers without the fetch tool
       (not run: the dev build shares the real Application Support data)
+# Archive relocation
+
+Restore an archive made anywhere — another machine, or this one after its
+reviews folder moved — so everything lands under the local folders instead
+of staying pointed at the absolute paths the archive recorded.
+
+## Model
+- [x] `GroupArchive.relocated(toReviewsFolder:)`: pin down the archived
+      reviews folder from a unit's absolute worktree path plus its stored
+      relative folder, then re-base unit worktrees, tab paths (documents,
+      terminals, file browsers, the saved selection), document conversation
+      keys and bundled-file targets onto the local one
+- [x] Documents kept outside the reviews tree re-base onto the current home
+      folder when the archived reviews folder sits under `/Users/<name>` or
+      `/home/<name>`; other outside paths keep their recorded location.
+      Ids (`workunit:` keys, tab work-unit ids) are never rewritten
+- [x] A unit's base folder (PR #3's `baseFolderPath`) is carried through a
+      re-based restore and moves with the same prefix rules
+- [x] Restore re-bases in memory only; the archive on disk keeps the paths
+      it was made with, so it stays restorable anywhere
+- [x] `git worktree repair <new path>` after each restored folder
+      best-effort, so a relocated worktree's git keeps working. Plain
+      `git worktree repair` with no path finds nothing — the old
+      registered location is gone — so the new path must be passed
+
+## Tests
+- [x] Restore into a store whose reviews folder has a different absolute
+      path: worktree, tab and transcript keys re-based; the outside
+      document without a derivable home keeps its recorded path; repair
+      runs with the worktree's new path; nothing lands at the old location
+- [x] Pure re-basing of a hand-built `/Users/sam` archive onto the current
+      home, including untouched `/opt` paths and `workunit:` keys
+- [x] An archive already matching the local reviews folder — and one of
+      empty groups only — is returned unchanged
+
+## Verify
+- [x] `swift build` (only the pre-existing `DocumentStore.swift:131` warning)
+- [x] `swift test` — 342 tests pass (253 app, 62 kit, 27 chat)
+- [x] A real clone + worktree, tar-moved to a different reviews folder and
+      repaired, works at its new location (`git status` inside the moved
+      worktree; `git worktree list` names the new path)
+

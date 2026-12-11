@@ -44,6 +44,119 @@ struct GroupArchive: Identifiable, Codable {
     }
 }
 
+// MARK: - Relocation
+
+extension GroupArchive {
+
+    /// Returns this archive with its absolute paths re-based onto the
+    /// machine it is being restored on, for when the reviews folder lives
+    /// somewhere else than where the groups were archived — another machine,
+    /// or a moved home folder. Every archived unit records both where its
+    /// worktree sat and that folder's path relative to the reviews folder,
+    /// which pins down the reviews folder it was archived under. Paths under
+    /// that folder — and under the archived user's home folder, for documents
+    /// and base folders kept outside the reviews tree — move onto the
+    /// matching folders of this machine. Ids keep their meaning, and an
+    /// archive whose paths already match is returned as-is.
+    func relocated(toReviewsFolder reviewsDirectory: URL) -> GroupArchive {
+        guard let oldRoot = Self.archivedReviewsFolder(of: units) else { return self }
+        let newRoot = reviewsDirectory.standardizedFileURL.path
+        guard oldRoot != newRoot else { return self }
+        let oldHome = Self.homeFolder(of: oldRoot)
+        let newHome = FileManager.default
+            .homeDirectoryForCurrentUser.standardizedFileURL.path
+
+        func moved(_ path: String) -> String {
+            if path.hasPrefix(oldRoot + "/") {
+                return newRoot + String(path.dropFirst(oldRoot.count))
+            }
+            if let oldHome, path.hasPrefix(oldHome + "/") {
+                return newHome + String(path.dropFirst(oldHome.count))
+            }
+            return path
+        }
+
+        var copy = self
+        copy.units = units.map { entry -> ArchivedUnit in
+            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else {
+                return entry
+            }
+            let unit = entry.unit
+            let worktree = URL(fileURLWithPath: newRoot)
+                .appendingPathComponent(payloadPath, isDirectory: true)
+                .appendingPathComponent("worktree", isDirectory: true)
+                .standardizedFileURL.path
+            return ArchivedUnit(unit: WorkUnit(id: unit.id,
+                                               sourceURL: unit.sourceURL,
+                                               kind: unit.kind,
+                                               issueReference: unit.issueReference,
+                                               title: unit.title,
+                                               worktreePath: worktree,
+                                               labelIDs: unit.labelIDs,
+                                               colorHex: unit.colorHex,
+                                               createdAt: unit.createdAt,
+                                               parentID: unit.parentID,
+                                               baseFolderPath: unit.baseFolderPath.map(moved)),
+                                payloadPath: payloadPath)
+        }
+        var view = tabs
+        view.paths = view.paths.map(moved)
+        view.selectedPath = view.selectedPath.map(moved)
+        view.terminals = view.terminals?.map { terminal in
+            var terminal = terminal
+            terminal.directory = moved(terminal.directory)
+            return terminal
+        }
+        view.fileBrowsers = view.fileBrowsers?.map { browser in
+            var browser = browser
+            browser.root = moved(browser.root)
+            browser.currentDirectory = browser.currentDirectory.map(moved)
+            return browser
+        }
+        if var selection = view.selection {
+            selection.documentPath = selection.documentPath.map(moved)
+            view.selection = selection
+        }
+        copy.tabs = view
+        copy.conversations = conversations.reduce(
+            into: [String: SavedChatConversation]()) { result, pair in
+            result[moved(pair.key)] = pair.value
+        }
+        copy.bundledFiles = bundledFiles.reduce(
+            into: [String: String]()) { result, pair in
+            result[moved(pair.key)] = pair.value
+        }
+        return copy
+    }
+
+    /// The reviews folder the archive's units were archived under, as pinned
+    /// down by a unit's absolute worktree path and its stored relative
+    /// folder: `worktreePath` is `<reviews>/<payloadPath>/worktree`.
+    private static func archivedReviewsFolder(of units: [ArchivedUnit]) -> String? {
+        for entry in units {
+            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else { continue }
+            let unitFolder = URL(fileURLWithPath: entry.unit.worktreePath)
+                .deletingLastPathComponent().standardizedFileURL.path
+            guard unitFolder.hasSuffix("/" + payloadPath) else { continue }
+            return String(unitFolder.dropLast(payloadPath.count + 1))
+        }
+        return nil
+    }
+
+    /// The home folder of a reviews folder that lives under
+    /// `/Users/<name>` or `/home/<name>`, so documents kept outside the
+    /// reviews tree follow the same user onto another machine. Any other
+    /// layout has no home to re-base onto, so its outside paths keep their
+    /// location verbatim.
+    private static func homeFolder(of reviewsPath: String) -> String? {
+        let components = reviewsPath.split(separator: "/")
+        guard components.count >= 3,
+              components[0].lowercased() == "users" || components[0].lowercased() == "home"
+        else { return nil }
+        return "/" + components[0...1].joined(separator: "/")
+    }
+}
+
 /// Why archiving or restoring failed, each with the plain-language reason
 /// the UI shows.
 enum ArchiveError: LocalizedError, Equatable {
@@ -223,15 +336,17 @@ final class ArchiveStore: ObservableObject {
     /// Puts an archive back: its folders return to where they were, its
     /// groups rejoin the sidebar (at the top level when the old parent is
     /// gone), bundled files are written back only where the original is
-    /// missing, and its transcripts and tabs reopen. Conflicts are checked
-    /// before and after unpacking, and the archive is deleted only once
-    /// everything is back.
+    /// missing, and its transcripts and tabs reopen. An archive made where
+    /// the reviews folder lived elsewhere re-bases its paths onto this
+    /// machine's folders first. Conflicts are checked before and after
+    /// unpacking, and the archive is deleted only once everything is back.
     func restore(_ id: GroupArchive.ID,
                  workUnits: WorkUnitStore,
                  documents: DocumentStore,
                  chats: ChatStore) async throws {
         guard activity == nil else { throw ArchiveError.busy }
-        guard let archive = archives.first(where: { $0.id == id }) else { throw ArchiveError.archiveNotFound }
+        guard let original = archives.first(where: { $0.id == id }) else { throw ArchiveError.archiveNotFound }
+        let archive = original.relocated(toReviewsFolder: workUnits.reviewsDirectory)
         try workUnits.checkRestorable(archive.units)
 
         activity = "Restoring “\(archive.title)”…"

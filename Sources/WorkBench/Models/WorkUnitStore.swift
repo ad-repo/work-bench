@@ -466,7 +466,9 @@ final class WorkUnitStore: ObservableObject {
     /// (where the archive was unpacked) to its old place under the reviews
     /// folder, then the records rejoin the tree and the first one is
     /// selected. Nothing moves unless every unit can be restored. A root
-    /// whose old parent is gone lands at the top level.
+    /// whose old parent is gone lands at the top level. A folder that lands
+    /// somewhere new has its worktree's stale gitdir links repaired, so the
+    /// worktree's git keeps working after the move.
     func restoreArchived(_ archived: [ArchivedUnit], from payload: URL) throws {
         try checkRestorable(archived)
         let moves = try archived.compactMap { entry -> (URL, URL)? in
@@ -481,6 +483,14 @@ final class WorkUnitStore: ObservableObject {
             try fileManager.createDirectory(at: target.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
             try fileManager.moveItem(at: source, to: target)
+            // A worktree that lands somewhere new still names the absolute
+            // gitdir it had; repair rewrites both sides of the link, and
+            // needs the worktree's new path to find it. Best-effort: the
+            // folder is back either way, and a restore to the same place
+            // leaves nothing to repair.
+            let worktree = target.appendingPathComponent("worktree", isDirectory: true)
+            _ = try? git(["worktree", "repair", worktree.path],
+                         target.appendingPathComponent("repo", isDirectory: true))
         }
         let restoredIDs = Set(archived.map(\.unit.id))
         for entry in archived {
