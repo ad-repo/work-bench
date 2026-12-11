@@ -907,6 +907,8 @@ of staying pointed at the absolute paths the archive recorded.
       folder when the archived reviews folder sits under `/Users/<name>` or
       `/home/<name>`; other outside paths keep their recorded location.
       Ids (`workunit:` keys, tab work-unit ids) are never rewritten
+- [x] A unit's base folder (PR #3's `baseFolderPath`) is carried through a
+      re-based restore and moves with the same prefix rules
 - [x] Restore re-bases in memory only; the archive on disk keeps the paths
       it was made with, so it stays restorable anywhere
 - [x] `git worktree repair <new path>` after each restored folder

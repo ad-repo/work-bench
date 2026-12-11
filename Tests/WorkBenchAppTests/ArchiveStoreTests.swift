@@ -276,7 +276,11 @@ struct ArchiveStoreTests {
                             kind: .pullRequest,
                             title: "owner/repo #1",
                             worktreePath: reviewsFolder + "/owner-repo-1-AB12CD34/worktree",
-                            createdAt: Date())
+                            labelIDs: [],
+                            colorHex: nil,
+                            createdAt: Date(),
+                            parentID: nil,
+                            baseFolderPath: "/Users/sam/Docs/Plans")
         let worktree = reviewsFolder + "/owner-repo-1-AB12CD34/worktree"
         return GroupArchive(
             id: UUID(), title: "owner/repo #1", archivedAt: Date(),
@@ -306,6 +310,7 @@ struct ArchiveStoreTests {
         let moved = archive.relocated(toReviewsFolder: URL(fileURLWithPath: reviews))
 
         #expect(moved.units.first?.unit.worktreePath == worktree)
+        #expect(moved.units.first?.unit.baseFolderPath == home + "/Docs/Plans")
         #expect(moved.tabs.paths == [worktree + "/README.md", home + "/Docs/plan.md"])
         #expect(moved.tabs.selectedPath == home + "/Docs/plan.md")
         #expect(moved.tabs.terminals?.first?.directory == worktree)
@@ -359,6 +364,10 @@ struct ArchiveStoreTests {
         let chatKey = ChatScope.workUnitKeyPrefix + child.id.uuidString
         source.chats.importConversations([chatKey: Self.conversation("hello"),
                                            readme.path: Self.conversation("about the readme")])
+        // The clone also carries a base folder under the old reviews tree,
+        // as "create a folder for this group" makes.
+        let baseFolder = try source.workUnits.createGroupFolder(named: "scratch")
+        source.workUnits.setBaseFolder(baseFolder.path, for: clone.id)
 
         let archive = try await source.archive(clone.id)
 
@@ -376,6 +385,9 @@ struct ArchiveStoreTests {
             .appendingPathComponent(payloadPath, isDirectory: true)
             .appendingPathComponent("worktree", isDirectory: true)
         #expect(destination.workUnits.unit(clone.id)?.worktreePath == worktree.path)
+        #expect(destination.workUnits.unit(clone.id)?.baseFolderPath
+                == destination.reviewsDirectory
+                    .appendingPathComponent(baseFolder.lastPathComponent, isDirectory: true).path)
         #expect(destination.workUnits.unit(child.id)?.parentID == clone.id)
         #expect(FileManager.default.fileExists(
             atPath: worktree.appendingPathComponent("README.md").path))

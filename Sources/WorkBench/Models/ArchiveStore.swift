@@ -55,9 +55,9 @@ extension GroupArchive {
     /// worktree sat and that folder's path relative to the reviews folder,
     /// which pins down the reviews folder it was archived under. Paths under
     /// that folder — and under the archived user's home folder, for documents
-    /// kept outside the reviews tree — move onto the matching folders of this
-    /// machine. Ids keep their meaning, and an archive whose paths already
-    /// match is returned as-is.
+    /// and base folders kept outside the reviews tree — move onto the
+    /// matching folders of this machine. Ids keep their meaning, and an
+    /// archive whose paths already match is returned as-is.
     func relocated(toReviewsFolder reviewsDirectory: URL) -> GroupArchive {
         guard let oldRoot = Self.archivedReviewsFolder(of: units) else { return self }
         let newRoot = reviewsDirectory.standardizedFileURL.path
@@ -95,7 +95,8 @@ extension GroupArchive {
                                                labelIDs: unit.labelIDs,
                                                colorHex: unit.colorHex,
                                                createdAt: unit.createdAt,
-                                               parentID: unit.parentID),
+                                               parentID: unit.parentID,
+                                               baseFolderPath: unit.baseFolderPath.map(moved)),
                                 payloadPath: payloadPath)
         }
         var view = tabs
