@@ -13,27 +13,33 @@ struct ArchiveStoreTests {
         let root: URL
         let reviewsDirectory: URL
         let archivesDirectory: URL
+        let recorder: GitRecorder
         let workUnits: WorkUnitStore
         let store: DocumentStore
         let chats: ChatStore
         let archives: ArchiveStore
 
-        init(tar: @escaping ArchiveStore.TarRunner = { try ArchiveStore.runTar($0) }) {
+        /// When `archivesDirectory` is nil the fixture owns a fresh one; the
+        /// restore-elsewhere tests point a second fixture at the first's.
+        init(archivesDirectory: URL? = nil,
+             tar: @escaping ArchiveStore.TarRunner = { try ArchiveStore.runTar($0) }) {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("archive-tests-\(UUID().uuidString)", isDirectory: true)
                 .standardizedFileURL
             reviewsDirectory = root.appendingPathComponent("Reviews", isDirectory: true)
-            archivesDirectory = root.appendingPathComponent("Archives", isDirectory: true)
-            let recorder = GitRecorder()
+            self.archivesDirectory = archivesDirectory
+                ?? root.appendingPathComponent("Archives", isDirectory: true)
+            let gitRecorder = GitRecorder()
+            recorder = gitRecorder
             workUnits = WorkUnitStore(reviewsDirectory: reviewsDirectory) { arguments, directory in
-                try recorder.run(arguments, in: directory)
+                try gitRecorder.run(arguments, in: directory)
             }
             store = DocumentStore(hasLiveTerminalProcess: { _ in false },
                                   removeTerminalSession: { _ in },
                                   sessionDefaults: makeScratchDefaults(),
                                   labels: LabelStore(storageURL: root.appendingPathComponent("labels.json")))
             chats = ChatFixture(chatStorageURL: nil).chat
-            archives = ArchiveStore(directory: archivesDirectory, tar: tar)
+            archives = ArchiveStore(directory: self.archivesDirectory, tar: tar)
         }
 
         func file(_ name: String, in folder: URL? = nil, contents: String = "# Note\n") throws -> URL {
@@ -259,5 +265,135 @@ struct ArchiveStoreTests {
 
         let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory) { _, _ in "" }
         #expect(reopened.topLevelUnits.map(\.id) == [id])
+    }
+
+    // MARK: - Relocation
+
+    /// A hand-built archive as it would come from a `/Users/<name>` layout,
+    /// so re-basing can be exercised without a second real machine.
+    private static func portableArchive(reviewsFolder: String) -> GroupArchive {
+        let unit = WorkUnit(sourceURL: URL(string: "https://github.com/owner/repo/pull/1")!,
+                            kind: .pullRequest,
+                            title: "owner/repo #1",
+                            worktreePath: reviewsFolder + "/owner-repo-1-AB12CD34/worktree",
+                            createdAt: Date())
+        let worktree = reviewsFolder + "/owner-repo-1-AB12CD34/worktree"
+        return GroupArchive(
+            id: UUID(), title: "owner/repo #1", archivedAt: Date(),
+            units: [ArchivedUnit(unit: unit, payloadPath: "owner-repo-1-AB12CD34")],
+            tabs: SavedView(name: "owner/repo #1",
+                            paths: [worktree + "/README.md", "/Users/sam/Docs/plan.md"],
+                            selectedPath: "/Users/sam/Docs/plan.md",
+                            terminals: [SavedTerminal(id: UUID(), directory: worktree,
+                                                     workUnitID: unit.id.uuidString)],
+                            fileBrowsers: [SavedFileBrowser(id: UUID(), root: worktree,
+                                                            workUnitID: unit.id.uuidString)],
+                            selection: SavedSelection(documentPath: worktree + "/README.md")),
+            conversations: [ChatScope.workUnitKeyPrefix + unit.id.uuidString: Self.conversation("group"),
+                            "/Users/sam/Docs/plan.md": Self.conversation("plan")],
+            bundledFiles: ["/Users/sam/Docs/plan.md": "1-plan.md",
+                           "/opt/shared/keep.md": "0-keep.md"],
+            payloadBytes: 0)
+    }
+
+    @Test("re-basing moves reviews-tree paths onto the local reviews folder and outside paths onto the local home")
+    func rebasesOntoLocalFolders() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let archive = Self.portableArchive(reviewsFolder: "/Users/sam/Library/Application Support/MarkdownViewer/Reviews")
+        let reviews = home + "/Library/Application Support/MarkdownViewer/Reviews"
+        let worktree = reviews + "/owner-repo-1-AB12CD34/worktree"
+
+        let moved = archive.relocated(toReviewsFolder: URL(fileURLWithPath: reviews))
+
+        #expect(moved.units.first?.unit.worktreePath == worktree)
+        #expect(moved.tabs.paths == [worktree + "/README.md", home + "/Docs/plan.md"])
+        #expect(moved.tabs.selectedPath == home + "/Docs/plan.md")
+        #expect(moved.tabs.terminals?.first?.directory == worktree)
+        #expect(moved.tabs.fileBrowsers?.first?.root == worktree)
+        #expect(moved.tabs.selection?.documentPath == worktree + "/README.md")
+        #expect(Set(moved.conversations.keys) == [ChatScope.workUnitKeyPrefix + archive.units[0].unit.id.uuidString,
+                                                  home + "/Docs/plan.md"])
+        #expect(moved.bundledFiles == [home + "/Docs/plan.md": "1-plan.md",
+                                       "/opt/shared/keep.md": "0-keep.md"])
+        // The original is untouched; rewriting never reaches back into it.
+        #expect(archive.units.first?.unit.worktreePath
+                == "/Users/sam/Library/Application Support/MarkdownViewer/Reviews/owner-repo-1-AB12CD34/worktree")
+    }
+
+    @Test("an archive already matching the reviews folder — or one with no worktrees — is returned unchanged")
+    func relocationNoop() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let reviews = home + "/Library/Application Support/MarkdownViewer/Reviews"
+        let matching = Self.portableArchive(reviewsFolder: reviews)
+        let moved = matching.relocated(toReviewsFolder: URL(fileURLWithPath: reviews))
+        #expect(moved.units == matching.units)
+        #expect(moved.tabs == matching.tabs)
+        #expect(moved.bundledFiles == matching.bundledFiles)
+
+        // Groups without worktrees pin no reviews folder, so nothing can be
+        // re-based and every path keeps its location.
+        let group = WorkUnit(title: "Notes")
+        let empty = GroupArchive(id: UUID(), title: "Notes", archivedAt: Date(),
+                                 units: [ArchivedUnit(unit: group, payloadPath: nil)],
+                                 tabs: SavedView(name: "Notes", paths: ["/Users/sam/Docs/plan.md"]),
+                                 conversations: [:],
+                                 bundledFiles: ["/Users/sam/Docs/plan.md": "0-plan.md"],
+                                 payloadBytes: 0)
+        let unchanged = empty.relocated(toReviewsFolder: URL(fileURLWithPath: reviews))
+        #expect(unchanged.tabs == empty.tabs)
+        #expect(unchanged.bundledFiles == empty.bundledFiles)
+    }
+
+    @Test("restoring where the reviews folder lives elsewhere re-bases everything onto it")
+    func restoreOnAnotherMachine() async throws {
+        let source = Fixture()
+        defer { source.cleanUp() }
+        let clone = try await source.workUnits.createClone(repositoryURLString: "https://github.com/owner/repo.git",
+                                                           issueReference: nil)
+        let child = source.workUnits.createGroup(title: "Notes", parentID: clone.id)
+        let payloadPath = try #require(source.workUnits.managedRelativePath(of: clone))
+        let readme = try source.file("README.md", in: clone.worktreeURL, contents: "# Worktree file\n")
+        let plan = try source.file("plan.md")
+        source.store.open(url: readme, workUnitID: clone.id)
+        source.store.open(url: plan, workUnitID: child.id)
+        let chatKey = ChatScope.workUnitKeyPrefix + child.id.uuidString
+        source.chats.importConversations([chatKey: Self.conversation("hello"),
+                                           readme.path: Self.conversation("about the readme")])
+
+        let archive = try await source.archive(clone.id)
+
+        // The "other machine": a store whose reviews folder has a different
+        // absolute path, reading the same archives directory.
+        let destination = Fixture(archivesDirectory: source.archivesDirectory)
+        defer { destination.cleanUp() }
+        // The outside document is gone there, so only the archive's bundled
+        // copy can bring it back — at its recorded path, since a temporary
+        // folder pins no home folder to re-base onto.
+        try FileManager.default.removeItem(at: plan)
+        try await destination.restore(archive.id)
+
+        let worktree = destination.reviewsDirectory
+            .appendingPathComponent(payloadPath, isDirectory: true)
+            .appendingPathComponent("worktree", isDirectory: true)
+        #expect(destination.workUnits.unit(clone.id)?.worktreePath == worktree.path)
+        #expect(destination.workUnits.unit(child.id)?.parentID == clone.id)
+        #expect(FileManager.default.fileExists(
+            atPath: worktree.appendingPathComponent("README.md").path))
+        #expect(destination.store.documents(inWorkUnit: clone.id).map(\.url)
+                == [worktree.appendingPathComponent("README.md")])
+        // The transcript keys follow the paths; the group key is untouched.
+        #expect(destination.chats.conversation(
+            for: worktree.appendingPathComponent("README.md").path).messages.map(\.text)
+            == ["about the readme"])
+        #expect(destination.chats.conversation(for: chatKey).messages.map(\.text) == ["hello"])
+        // The outside document's bundled copy came back at its recorded path.
+        #expect(destination.store.documents(inWorkUnit: child.id).map(\.url) == [plan])
+        #expect(try String(contentsOf: plan, encoding: .utf8) == "# Note\n")
+        // The moved worktree's gitdir was repaired, and nothing landed at
+        // the old reviews folder.
+        #expect(destination.recorder.commands.contains(["worktree", "repair", worktree.path]))
+        #expect(!FileManager.default.fileExists(
+            atPath: source.reviewsDirectory.appendingPathComponent(payloadPath, isDirectory: true).path))
+        #expect(destination.archives.archives.isEmpty)
     }
 }
