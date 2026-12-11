@@ -26,6 +26,10 @@ struct GroupArchive: Identifiable, Codable {
     /// Copies of documents that live outside the archived worktrees:
     /// original path → file name under `files/` in the payload.
     var bundledFiles: [String: String]
+    /// The OpenCode sessions that ran in the subtree's worktrees, exported
+    /// into them as handoff files. Optional so archives made before that
+    /// existed still decode; nil also covers a subtree with no sessions.
+    var openCodeSessions: [ArchivedOpenCodeSession]? = nil
     /// The compressed payload's size in bytes.
     var payloadBytes: Int64
 
@@ -221,14 +225,17 @@ final class ArchiveStore: ObservableObject {
     let directory: URL
     private let tar: TarRunner
     private let now: () -> Date
+    private let openCodeDataDirectories: [URL]
     private let fileManager = FileManager.default
 
     init(directory: URL = ArchiveStore.defaultDirectory,
          tar: @escaping TarRunner = { try ArchiveStore.runTar($0) },
-         now: @escaping () -> Date = { Date() }) {
+         now: @escaping () -> Date = { Date() },
+         openCodeDataDirectories: [URL] = OpenCodeHandoff.defaultDataDirectories) {
         self.directory = directory
         self.tar = tar
         self.now = now
+        self.openCodeDataDirectories = openCodeDataDirectories
         load()
     }
 
@@ -254,9 +261,11 @@ final class ArchiveStore: ObservableObject {
 
     /// Archives the group and everything nested in it: the groups' records,
     /// their worktree folders, their tabs, the Discuss transcripts of the
-    /// groups and their documents, and
-    /// copies of their documents that live outside those worktrees. The
-    /// tabs close before compression so no shell writes into a worktree
+    /// groups and their documents, copies of their documents that live
+    /// outside those worktrees, and the OpenCode sessions that ran in them
+    /// (exported into the worktrees as handoff files before compression,
+    /// and left there when compression fails — they are as true then).
+    /// The tabs close before compression so no shell writes into a worktree
     /// mid-archive; if compression fails they reopen and nothing else
     /// changes. Only once the archive is on disk do the groups, their
     /// transcripts and their folders go away.
@@ -279,15 +288,26 @@ final class ArchiveStore: ObservableObject {
         // Every discussion in the subtree: each group's thread and each
         // nested document's, which is keyed by its path.
         let chatKeys = ids.map { ChatScope.workUnitKeyPrefix + $0.uuidString } + tabs.paths
+        let archivedUnits = subtree.map { ArchivedUnit(unit: $0, payloadPath: workUnits.managedRelativePath(of: $0)) }
         var archive = GroupArchive(
             id: UUID(),
             title: root.title,
             archivedAt: now(),
-            units: subtree.map { ArchivedUnit(unit: $0, payloadPath: workUnits.managedRelativePath(of: $0)) },
+            units: archivedUnits,
             tabs: tabs,
             conversations: chats.savedConversations(forKeys: chatKeys),
             bundledFiles: [:],
             payloadBytes: 0)
+
+        // OpenCode sessions that ran in the subtree's worktrees ride along
+        // as handoff files written into the worktrees themselves, before
+        // compression, so the tarball carries them to whatever machine
+        // restores it. Written best-effort: no database means nothing added.
+        let handoff = OpenCodeHandoff(dataDirectories: openCodeDataDirectories)
+        let sessions = await Task.detached(priority: .userInitiated) {
+            handoff.export(for: archivedUnits)
+        }.value
+        archive.openCodeSessions = sessions.isEmpty ? nil : sessions
 
         let staging = directory.appendingPathComponent(".staging-\(archive.id.uuidString)", isDirectory: true)
         defer { try? fileManager.removeItem(at: staging) }

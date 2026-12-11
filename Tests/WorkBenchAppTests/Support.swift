@@ -1,5 +1,6 @@
 import Foundation
 import MarkdownViewerChat
+import SQLite3
 @testable import WorkBench
 
 /// A `Keychain` that keeps secrets in memory so tests never touch the real one.
@@ -29,6 +30,65 @@ func makeScratchDefaults() -> UserDefaults {
     let defaults = UserDefaults(suiteName: name)!
     defaults.removePersistentDomain(forName: name)
     return defaults
+}
+
+/// One session an `makeOpenCodeDatabase` fixture writes, in the shape the
+/// handoff export reads.
+struct OpenCodeSessionFixture {
+    let id: String
+    var title: String
+    var slug: String
+    var directory: String
+    var model = "{\"id\":\"test-model\",\"providerID\":\"tests\"}"
+    var createdAt: Int64 = 0
+    var messages: [(type: String, data: String)]
+}
+
+/// Builds an OpenCode database fixture at `<dataDirectory>/opencode/opencode.db`,
+/// with just the two tables the handoff export reads. Values are bound, not
+/// interpolated, so message JSON writes as-is.
+func makeOpenCodeDatabase(at dataDirectory: URL,
+                          sessions: [OpenCodeSessionFixture]) throws {
+    let url = dataDirectory
+        .appendingPathComponent("opencode", isDirectory: true)
+        .appendingPathComponent("opencode.db")
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+    var connection: OpaquePointer?
+    guard sqlite3_open(url.path, &connection) == SQLITE_OK, let connection else {
+        throw NSError(domain: "OpenCodeDatabaseFixture", code: 1)
+    }
+    defer { sqlite3_close(connection) }
+
+    func exec(_ sql: String) {
+        var statement: OpaquePointer?
+        sqlite3_prepare_v2(connection, sql, -1, &statement, nil)
+        sqlite3_step(statement)
+        sqlite3_finalize(statement)
+    }
+
+    exec("CREATE TABLE session_v2 (id text PRIMARY KEY, title text, slug text, directory text NOT NULL, model text, time_created integer NOT NULL)")
+    exec("CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, data text NOT NULL)")
+
+    func insert(_ sql: String, _ values: [String]) {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(statement) }
+        for (index, value) in values.enumerated() {
+            sqlite3_bind_text(statement, Int32(index + 1), value, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }
+        sqlite3_step(statement)
+    }
+
+    for session in sessions {
+        insert("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?)",
+               [session.id, session.title, session.slug, session.directory,
+                session.model, String(session.createdAt)])
+        for (index, message) in session.messages.enumerated() {
+            insert("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)",
+                   [UUID().uuidString, session.id, message.type, String(index), message.data])
+        }
+    }
 }
 
 /// Captures the requests a `ChatStore` makes and lets each test decide how the
