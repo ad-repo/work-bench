@@ -933,3 +933,51 @@ of staying pointed at the absolute paths the archive recorded.
       repaired, works at its new location (`git status` inside the moved
       worktree; `git worktree list` names the new path)
 
+# OpenCode handoff
+
+Carry the OpenCode sessions that ran in a group's worktrees into its archive,
+as files a later agent reads — never as rows written back into a live
+database.
+
+## Model
+- [x] `OpenCodeHandoff`: read-only SQLite over `session_v2` +
+      `session_message`, probing both data folders (`~/.local/share/opencode`
+      and the `-enmaas` overlay); only those two tables are read —
+      credentials and blobs are never touched
+- [x] A session matches an archived unit when its directory is the unit's
+      folder or below it (the unit folder houses the worktree, so sessions
+      in the worktree or the repository both match)
+- [x] Written into each worktree before compression, so the tarball carries
+      them: `handoff/opencode-transcripts/<slug>-<id>.md` (one per session:
+      user and assistant text, each tool run as a quoted one-liner; reasoning
+      traces and housekeeping records omitted), `handoff/handoff.md`
+      (regenerated overview), and a one-time "Prior work" pointer in
+      `AGENTS.md`, created when absent
+- [x] `GroupArchive.openCodeSessions` (optional, so archives made before
+      this existed still decode) records what was written; the Archives
+      window names the count, the archive confirmation says sessions are
+      exported
+- [x] Best-effort throughout: missing database, unreadable message or
+      unwritable worktree contributes nothing and never fails the archive;
+      repeated exports overwrite in place and never duplicate the pointer
+
+## Tests
+- [x] A matching session exports a transcript (with the session metadata,
+      user/assistant text and the tool line, without reasoning or
+      compaction), an overview, and the `AGENTS.md` pointer; a session
+      elsewhere is ignored
+- [x] Sessions in directories below the unit folder match too
+- [x] Exporting twice appends the pointer once and keeps existing
+      `AGENTS.md` content
+- [x] No worktree, no session, or no database exports nothing
+- [x] An archive saved before OpenCode sessions existed decodes with none
+- [x] End to end: archiving with a matching session counts it in the
+      manifest, and restoring brings the handoff files back with the
+      worktree
+
+## Verify
+- [x] `swift build` (only the pre-existing `DocumentStore.swift:131` warning)
+- [x] `swift test` — 361 tests pass (270 app / 29 suites, 62 kit, 29 chat)
+- [ ] Manual: archive a group whose worktree has real OpenCode sessions and
+      check the generated transcript reads well (not run: the dev build
+      shares the real Application Support data)

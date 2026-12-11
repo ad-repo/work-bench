@@ -22,6 +22,7 @@ func confirmArchive(_ unit: WorkUnit,
     }
     if worktreeCount > 0 {
         lines.append("\(count(worktreeCount, "worktree folder")) will be compressed and then removed from disk. Large repositories can take a few minutes.")
+        lines.append("Any OpenCode sessions that ran in them are exported into the archive as handoff files the restored worktree keeps.")
     }
 
     let alert = NSAlert()
@@ -175,11 +176,21 @@ private struct ArchiveRow: View {
             Text("\(archive.archivedAt.formatted(date: .abbreviated, time: .shortened)) · \(ByteCountFormatter.string(fromByteCount: archive.payloadBytes, countStyle: .file))")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("\(count(archive.units.count, "group")) · \(count(archive.tabCount, "tab"))")
+            Text(countsLine)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
+    }
+
+    /// What the archive holds, as one caption line. OpenCode sessions are
+    /// named when present, so an archive that carries a handoff says so.
+    private var countsLine: String {
+        var line = "\(count(archive.units.count, "group")) · \(count(archive.tabCount, "tab"))"
+        if let sessions = archive.openCodeSessions, !sessions.isEmpty {
+            line += " · \(count(sessions.count, "OpenCode session"))"
+        }
+        return line
     }
 }
 

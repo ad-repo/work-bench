@@ -21,7 +21,10 @@ struct ArchiveStoreTests {
 
         /// When `archivesDirectory` is nil the fixture owns a fresh one; the
         /// restore-elsewhere tests point a second fixture at the first's.
+        /// OpenCode data folders default to empty so fixture archives stay
+        /// hermetic; the handoff test points one at a fixture database.
         init(archivesDirectory: URL? = nil,
+             openCodeDataDirectories: [URL] = [],
              tar: @escaping ArchiveStore.TarRunner = { try ArchiveStore.runTar($0) }) {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("archive-tests-\(UUID().uuidString)", isDirectory: true)
@@ -39,7 +42,9 @@ struct ArchiveStoreTests {
                                   sessionDefaults: makeScratchDefaults(),
                                   labels: LabelStore(storageURL: root.appendingPathComponent("labels.json")))
             chats = ChatFixture(chatStorageURL: nil).chat
-            archives = ArchiveStore(directory: self.archivesDirectory, tar: tar)
+            archives = ArchiveStore(directory: self.archivesDirectory,
+                                    tar: tar,
+                                    openCodeDataDirectories: openCodeDataDirectories)
         }
 
         func file(_ name: String, in folder: URL? = nil, contents: String = "# Note\n") throws -> URL {
@@ -407,5 +412,50 @@ struct ArchiveStoreTests {
         #expect(!FileManager.default.fileExists(
             atPath: source.reviewsDirectory.appendingPathComponent(payloadPath, isDirectory: true).path))
         #expect(destination.archives.archives.isEmpty)
+    }
+
+    @Test("OpenCode sessions ride along as handoff files and come back with the worktree")
+    func openCodeHandoffRidesAlong() async throws {
+        // A fixture database holding one session that ran in the clone's
+        // worktree, under the fixture's own data folder.
+        let dataDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("archive-tests-data-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        defer { try? FileManager.default.removeItem(at: dataDirectory) }
+        let fixture = Fixture(openCodeDataDirectories: [dataDirectory])
+        defer { fixture.cleanUp() }
+        let clone = try await fixture.workUnits.createClone(repositoryURLString: "https://github.com/owner/repo.git",
+                                                            issueReference: nil)
+        try makeOpenCodeDatabase(at: dataDirectory, sessions: [
+            OpenCodeSessionFixture(id: "ses_ridealong",
+                                   title: "Running the build script",
+                                   slug: "shiny-otter",
+                                   directory: clone.worktreeURL.path,
+                                   createdAt: 0,
+                                   messages: [(type: "user", data: #"{"text":"ship it"}"#)]),
+        ])
+
+        let archive = try await fixture.archive(clone.id)
+        #expect(archive.openCodeSessions?.map(\.id) == ["ses_ridealong"])
+        #expect(archive.openCodeSessions?.first?.messageCount == 1)
+        // The worktree folder is gone, handoff files are inside the payload.
+        try await fixture.restore(archive.id)
+
+        let restoredWorktree = try #require(fixture.workUnits.unit(clone.id)).worktreeURL
+        let transcript = try String(contentsOf: restoredWorktree
+            .appendingPathComponent("handoff", isDirectory: true)
+            .appendingPathComponent("opencode-transcripts", isDirectory: true)
+            .appendingPathComponent("shiny-otter-\("ses_ridealong".suffix(8)).md"),
+            encoding: .utf8)
+        #expect(transcript.contains("# Running the build script"))
+        #expect(transcript.contains("ship it"))
+        let overview = try String(contentsOf: restoredWorktree
+            .appendingPathComponent("handoff", isDirectory: true)
+            .appendingPathComponent("handoff.md"), encoding: .utf8)
+        #expect(overview.contains("OpenCode handoff"))
+        let agents = try String(contentsOf: restoredWorktree.appendingPathComponent("AGENTS.md"),
+                                encoding: .utf8)
+        #expect(agents.contains("## Prior work"))
+        #expect(agents.contains("handoff/handoff.md"))
     }
 }
