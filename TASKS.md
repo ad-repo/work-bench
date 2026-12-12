@@ -981,3 +981,26 @@ database.
 - [ ] Manual: archive a group whose worktree has real OpenCode sessions and
       check the generated transcript reads well (not run: the dev build
       shares the real Application Support data)
+
+# Terminal file drops
+
+Dropping a picture onto a group's console was intercepted by the window-level
+drop-to-open handler, so the image opened as a top-level document instead of
+reaching the shell. The terminal is now the drop target for its own pane, and
+binary files are no longer decoded as text.
+
+- [x] `TerminalDropContainer` wraps the terminal view, registers for file URLs
+      and sends shell-quoted paths to the running shell; as the deepest
+      registered drop target it keeps the window handler from stealing the drop
+- [x] `TerminalDropText` single-quotes paths (spaces and embedded quotes
+      survive), joins multiple drops with spaces and trails a space
+- [x] `DocumentStore.readMarkdown` rejects data containing a NUL byte, so a
+      dropped picture no longer opens as a screen of mojibake anywhere
+- [x] Tests: dropped text formatting (single/multiple paths, spaces, embedded
+      quotes, empty), a binary file is not opened, and legacy Latin-1 text
+      still opens
+- [x] `swift build` / `swift test` — 368 tests pass (277 app / 30 suites,
+      62 kit, 29 chat)
+- [ ] Manual: drag a picture onto a group's terminal and confirm the path is
+      inserted rather than a document opening (not run: drag-and-drop needs a
+      live window)

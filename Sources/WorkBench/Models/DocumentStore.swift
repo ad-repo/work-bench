@@ -920,14 +920,15 @@ final class DocumentStore: ObservableObject {
     }
 
     private func readMarkdown(at url: URL) -> String? {
-        if let contents = try? String(contentsOf: url, encoding: .utf8) {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        // A picture or other binary file would otherwise decode as Latin-1 and
+        // open as a screen of mojibake. A NUL byte is a reliable sign that the
+        // file is not text, so only text-like data becomes a document.
+        guard !data.contains(0) else { return nil }
+        if let contents = String(data: data, encoding: .utf8) {
             return contents
         }
-        if let data = try? Data(contentsOf: url),
-           let contents = String(data: data, encoding: .isoLatin1) {
-            return contents
-        }
-        return nil
+        return String(data: data, encoding: .isoLatin1)
     }
 
     // MARK: - Editing
