@@ -141,6 +141,7 @@ final class WorkUnitStore: ObservableObject {
         let issue = issueReference?.trimmingCharacters(in: .whitespacesAndNewlines)
         let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
                             labelIDs: labelIDs,
+                            isExpanded: true,
                             createdAt: now(),
                             parentID: parentID,
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
@@ -206,6 +207,15 @@ final class WorkUnitStore: ObservableObject {
         persist()
     }
 
+    /// Records whether one group's nested contents are expanded in the
+    /// sidebar, persisting the display state so it survives relaunch.
+    func setExpanded(_ isExpanded: Bool, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }),
+              units[index].isExpanded != isExpanded else { return }
+        units[index].isExpanded = isExpanded
+        persist()
+    }
+
     /// Replaces the labels attached to a group. Label IDs belong to
     /// `LabelStore`; this store only records which ones the group carries.
     func setLabels(_ labelIDs: [UUID], for id: WorkUnit.ID) {
@@ -259,6 +269,7 @@ final class WorkUnitStore: ObservableObject {
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
                             title: origin.title,
                             worktreePath: worktree.path,
+                            isExpanded: true,
                             createdAt: now(),
                             parentID: parentID)
         units.append(unit)

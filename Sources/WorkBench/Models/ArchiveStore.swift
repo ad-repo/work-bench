@@ -98,6 +98,7 @@ extension GroupArchive {
                                                worktreePath: worktree,
                                                labelIDs: unit.labelIDs,
                                                colorHex: unit.colorHex,
+                                               isExpanded: unit.isExpanded,
                                                createdAt: unit.createdAt,
                                                parentID: unit.parentID,
                                                baseFolderPath: unit.baseFolderPath.map(moved)),
