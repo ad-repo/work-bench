@@ -1004,3 +1004,23 @@ binary files are no longer decoded as text.
 - [ ] Manual: drag a picture onto a group's terminal and confirm the path is
       inserted rather than a document opening (not run: drag-and-drop needs a
       live window)
+
+# Group expansion state
+
+The sidebar opened every review's nested contents on launch and forgot each
+group's disclosure state when the app quit. Expansion is now recorded per
+group, and records saved before this state existed reopen collapsed.
+
+- [x] `WorkUnit.isExpanded` saves with the record (missing in older records
+      decodes as collapsed); newly created units start expanded so their
+      contents are visible
+- [x] `WorkUnitStore.setExpanded(_:for:)` updates and persists one group's
+      display state; archiving carries it with the unit
+- [x] Sidebar's disclosure binding reads and writes the store instead of a
+      view-local collapsed set
+- [x] Tests: legacy records open collapsed, and expansion survives a new
+      store reading the same folder (both collapsed and expanded)
+- [x] `swift build` / `swift test` — 369 tests pass (278 app / 30 suites,
+      62 kit, 29 chat)
+- [ ] Manual: expand one group, quit, relaunch, and confirm only that group
+      reopens expanded

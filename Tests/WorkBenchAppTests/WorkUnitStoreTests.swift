@@ -444,6 +444,26 @@ struct WorkUnitStoreTests {
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
     }
 
+    @Test("group expansion state survives a relaunch")
+    func expansionStatePersistsAcrossStores() {
+        let fixture = WorkUnitFixture()
+        let group = fixture.store.createGroup(title: "Release")
+        // A group the user just created shows its contents.
+        #expect(group.isExpanded)
+        fixture.store.setExpanded(false, for: group.id)
+
+        let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory,
+                                     git: { _, _ in "" })
+        #expect(reopened.unit(group.id)?.isExpanded == false)
+
+        reopened.setExpanded(true, for: group.id)
+        let reopenedAgain = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory,
+                                          git: { _, _ in "" })
+        #expect(reopenedAgain.unit(group.id)?.isExpanded == true)
+
+        try? FileManager.default.removeItem(at: fixture.reviewsDirectory)
+    }
+
     @Test("PR-only records from before clone support load as pull requests")
     func legacyPRRecordLoadsAsPullRequest() throws {
         let fixture = WorkUnitFixture()
@@ -472,6 +492,8 @@ struct WorkUnitStoreTests {
         #expect(unit.kind == .pullRequest)
         #expect(unit.sourceURL.absoluteString == "https://github.com/owner/repo/pull/12")
         #expect(unit.worktreePath == worktreePath)
+        // A record saved before expansion state existed opens collapsed.
+        #expect(unit.isExpanded == false)
 
         try? FileManager.default.removeItem(at: fixture.reviewsDirectory.deletingLastPathComponent())
     }

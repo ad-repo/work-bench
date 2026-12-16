@@ -430,9 +430,6 @@ struct TabSidebarView: View {
     @State private var query = ""
     @State private var sort: SidebarSort = .openOrder
     @State private var activeLabelID: FileLabel.ID?
-    /// Review work units whose nested contents are collapsed; units start
-    /// expanded so the tabs the review opened are visible.
-    @State private var collapsedUnitIDs: Set<WorkUnit.ID> = []
     @State private var isNewWorkPresented = false
     @State private var newWorkMode: NewWorkMode = .pullRequest
     /// The group the New Work sheet's unit is nested inside, if any.
@@ -680,17 +677,13 @@ struct TabSidebarView: View {
                            onPresentNewGroup: { unit in presentNewGroup(in: unit) })
     }
 
-    /// The expansion binding for a work unit's nested contents.
+    /// The expansion binding for a work unit's nested contents, backed by the
+    /// display state saved on the unit so each group reopens as the user left
+    /// it.
     private func unitExpansion(_ id: WorkUnit.ID) -> Binding<Bool> {
         Binding(
-            get: { !collapsedUnitIDs.contains(id) },
-            set: { expanded in
-                if expanded {
-                    collapsedUnitIDs.remove(id)
-                } else {
-                    collapsedUnitIDs.insert(id)
-                }
-            }
+            get: { workUnits.unit(id)?.isExpanded ?? false },
+            set: { workUnits.setExpanded($0, for: id) }
         )
     }
 

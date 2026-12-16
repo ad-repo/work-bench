@@ -103,6 +103,11 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     var baseFolderPath: String?
     /// An optional sidebar tint the user picked for this group.
     var colorHex: String?
+    /// Whether the group's nested contents are expanded in the sidebar. Saved
+    /// with the record so every group reopens the way the user left it;
+    /// missing in records saved before this state existed, which start
+    /// collapsed.
+    var isExpanded: Bool
     /// When the group was created.
     let createdAt: Date
 
@@ -114,6 +119,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          worktreePath: String = "",
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
+         isExpanded: Bool = false,
          createdAt: Date = Date(),
          parentID: WorkUnit.ID? = nil,
          baseFolderPath: String? = nil) {
@@ -125,6 +131,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.worktreePath = worktreePath
         self.labelIDs = labelIDs
         self.colorHex = colorHex
+        self.isExpanded = isExpanded
         self.createdAt = createdAt
         self.parentID = parentID
         self.baseFolderPath = baseFolderPath
@@ -135,6 +142,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          title: String,
          labelIDs: [UUID] = [],
          colorHex: String? = nil,
+         isExpanded: Bool = false,
          createdAt: Date = Date(),
          parentID: WorkUnit.ID? = nil,
          issueReference: String? = nil,
@@ -147,6 +155,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
                   worktreePath: "",
                   labelIDs: labelIDs,
                   colorHex: colorHex,
+                  isExpanded: isExpanded,
                   createdAt: createdAt,
                   parentID: parentID,
                   baseFolderPath: baseFolderPath)
@@ -164,6 +173,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
         labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
         colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
+        isExpanded = try container.decodeIfPresent(Bool.self, forKey: .isExpanded) ?? false
         parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
         baseFolderPath = try container.decodeIfPresent(String.self, forKey: .baseFolderPath)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -178,6 +188,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case worktreePath
         case labelIDs
         case colorHex
+        case isExpanded
         case parentID
         case baseFolderPath
         case createdAt
