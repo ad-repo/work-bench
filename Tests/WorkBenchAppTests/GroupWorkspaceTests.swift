@@ -76,6 +76,26 @@ struct GroupWorkspaceTests {
         #expect(fixture.workUnits.managedRelativePath(of: group) == workspace.lastPathComponent)
     }
 
+    @Test("the starter template points at env substitution, never literal secrets")
+    func starterTemplateKeepsSecretsOut() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Release Notes")
+        let config = try #require(group.baseFolderURL)
+            .appendingPathComponent(".opencode")
+            .appendingPathComponent("opencode.jsonc")
+
+        let contents = try String(contentsOf: config, encoding: .utf8)
+        // The template is valid JSONC the restoring machine's OpenCode can
+        // read: the schema field, and an empty servers map to fill in.
+        #expect(contents.contains("\"$schema\": \"https://opencode.ai/config.json\""))
+        #expect(contents.contains("\"servers\": {}"))
+        // The convention that keeps credentials out of archives is stated in
+        // the file itself, so whoever edits it sees it.
+        #expect(contents.contains("{env:NAME}"))
+    }
+
     @Test("a group from before workspaces existed gets one the first time a tab needs it")
     func legacyGroupMigratesLazily() throws {
         let fixture = Fixture()
@@ -178,6 +198,41 @@ struct GroupWorkspaceTests {
         let restored = try #require(fixture.workUnits.unit(group.id))
         #expect(restored.baseFolderURL?.standardizedFileURL == workspace.standardizedFileURL)
         #expect(fixture.store.documents.count == 2)
+    }
+
+    @Test("a workspace's .opencode configuration rides through an archive")
+    func openCodeConfigurationRidesThroughArchive() async throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        let workspace = try #require(group.baseFolderURL)
+        // The user filled the starter template in — an MCP server that rides
+        // along to a restoring worker's OpenCode.
+        let config = workspace.appendingPathComponent(".opencode", isDirectory: true)
+        let configURL = config.appendingPathComponent("opencode.jsonc")
+        try """
+        {
+          "$schema": "https://opencode.ai/config.json",
+          "mcp": { "servers": { "fetch": { "type": "http", "url": "http://localhost:9" } } }
+        }
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+
+        let archive = try await fixture.archives.archive(group.id,
+                                                         workUnits: fixture.workUnits,
+                                                         documents: fixture.store,
+                                                         chats: fixture.chats)
+        #expect(!FileManager.default.fileExists(atPath: workspace.path))
+
+        try await fixture.archives.restore(archive.id,
+                                           workUnits: fixture.workUnits,
+                                           documents: fixture.store,
+                                           chats: fixture.chats)
+
+        // The dot-directory survived the tarball, so a restoring worker's
+        // OpenCode picks the group's MCP servers up automatically.
+        let restoredConfig = try String(contentsOf: configURL, encoding: .utf8)
+        #expect(restoredConfig.contains("\"fetch\""))
     }
 
     @Test("an archive of group workspaces re-bases onto a different reviews folder")

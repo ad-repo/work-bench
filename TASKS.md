@@ -1192,3 +1192,28 @@ the container's independent restrictions.
       on another machine (or the same), open a terminal and confirm the
       packages are still there (not run: needs podman and a live app)
 
+# Per-workspace `.opencode` configuration
+
+Each group's workspace carries its own `.opencode/opencode.jsonc`
+(written at creation, Phase 1), so a restoring worker's OpenCode picks
+up the group's MCP servers and agent setup automatically; optional
+`.opencode/agents|commands|skills/` folders the user adds ride along
+the same way, since they live in the folder the tarball carries.
+
+- [x] Starter template: `$schema` field, empty `mcp.servers`, and the
+      two conventions stated in the file itself — secrets as
+      `{env:NAME}` substitution (never literals, so passing an archive
+      never passes credentials; OAuth sign-in stays per-machine via
+      `/mcps`), and local stdio servers needing their runtime binary
+      (`node`/`npx`) in the group's container image
+- [x] Rides along in archives for free — it lives in the workspace the
+      tarball already carries
+- [x] Tests: the starter's content (schema, empty servers, env
+      substitution note) and a filled-in `.opencode/opencode.jsonc`
+      surviving an archive → restore round-trip, dot-directory and all
+- [x] `swift build` / `swift test` — 397 tests pass (306 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: configure an MCP server in a group's template, archive,
+      restore, and confirm the restoring OpenCode sees it (not run:
+      needs a live app and a second reviews folder)
+
