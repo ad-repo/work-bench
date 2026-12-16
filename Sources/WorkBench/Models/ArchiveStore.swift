@@ -26,6 +26,12 @@ struct GroupArchive: Identifiable, Codable {
     /// Copies of documents that live outside the archived worktrees:
     /// original path → file name under `files/` in the payload.
     var bundledFiles: [String: String]
+    /// The committed container image inside the payload, when it carries one
+    /// — `podman save`'s output for the archived root unit's container.
+    /// Optional so archives made before containers existed decode unchanged;
+    /// nil also covers a group with no container, or a best-effort skip when
+    /// podman was unavailable.
+    var imageFile: String? = nil
     /// The OpenCode sessions that ran in the subtree's worktrees, exported
     /// into them as handoff files. Optional so archives made before that
     /// existed still decode; nil also covers a subtree with no sessions.
@@ -236,6 +242,10 @@ final class ArchiveStore: ObservableObject {
     @Published private(set) var activity: String?
     /// The last failure to show the user, until dismissed.
     @Published private(set) var failure: String?
+    /// A best-effort note about the last archive or restore — an image that
+    /// was skipped or could not be loaded, while everything else succeeded.
+    /// Distinct from `failure`, which means the operation itself failed.
+    @Published private(set) var note: String?
 
     let directory: URL
     private let tar: TarRunner
@@ -346,8 +356,29 @@ final class ArchiveStore: ObservableObject {
         }
         try write(archive, to: staging.appendingPathComponent("manifest.json"))
 
+        // The root unit's container image rides along best-effort: a
+        // missing podman or a container that never existed skips the image
+        // without blocking the archive — the workspace, records and
+        // transcripts are what matter, and the note says what was skipped.
+        var imageNote: String?
+        if let root = subtree.first, root.container != nil {
+            do {
+                try workUnits.exportContainerImage(
+                    for: root, to: staging.appendingPathComponent("image.tar"))
+                archive.imageFile = "image.tar"
+            } catch {
+                imageNote = "The container image was not included in this archive: "
+                    + error.localizedDescription
+                    + " The workspace, records and transcripts are all included; the group's container will be created fresh from its base image when restored."
+            }
+        }
+
         documents.closeTabs(inWorkUnits: ids)
-        var arguments = ["-czf", partialURL(archive.id).path, "-C", staging.path, "manifest.json", "files"]
+        var arguments = ["-czf", partialURL(archive.id).path, "-C", staging.path,
+                         "manifest.json", "files"]
+        if archive.imageFile != nil {
+            arguments.append("image.tar")
+        }
         if !payloadPaths.isEmpty {
             arguments += ["-C", workUnits.reviewsDirectory.path] + payloadPaths
         }
@@ -364,6 +395,7 @@ final class ArchiveStore: ObservableObject {
         }
 
         archives.insert(archive, at: 0)
+        note = imageNote
         chats.removeConversations(forKeys: chatKeys)
         try workUnits.removeArchived(ids)
         return archive
@@ -384,7 +416,7 @@ final class ArchiveStore: ObservableObject {
                  chats: ChatStore) async throws {
         guard activity == nil else { throw ArchiveError.busy }
         guard let original = archives.first(where: { $0.id == id }) else { throw ArchiveError.archiveNotFound }
-        let archive = original.relocated(toReviewsFolder: workUnits.reviewsDirectory)
+        var archive = original.relocated(toReviewsFolder: workUnits.reviewsDirectory)
         try workUnits.checkRestorable(archive.units)
 
         activity = "Restoring “\(archive.title)”…"
@@ -396,6 +428,29 @@ final class ArchiveStore: ObservableObject {
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         try await runInBackground(["-xzf", payloadURL(id).path, "-C", staging.path])
 
+        // The carried container image, best-effort: loading it re-points the
+        // restored unit at the committed image so its installed packages
+        // survive; a load that fails (no podman here, say) still restores
+        // everything else, and the container is created fresh from the base
+        // image on the next terminal open — the note says which happened.
+        var imageNote: String?
+        if let imageFile = archive.imageFile {
+            let image = staging.appendingPathComponent(imageFile)
+            if fileManager.fileExists(atPath: image.path) {
+                do {
+                    try workUnits.importContainerImage(from: image)
+                    if let index = archive.units.firstIndex(where: { $0.unit.container != nil }) {
+                        let tag = WorkUnitStore.handoffImageTag(for: archive.units[index].unit.id)
+                        archive.units[index].unit.container?.image = tag
+                    }
+                } catch {
+                    imageNote = "The container image in this archive could not be loaded ("
+                        + error.localizedDescription
+                        + "), so the group's container will be created fresh from its base image when a terminal opens. Its files and transcripts are all restored."
+                }
+            }
+        }
+
         try workUnits.restoreArchived(archive.units, from: staging)
         let files = staging.appendingPathComponent("files", isDirectory: true)
         for (path, entry) in archive.bundledFiles where !fileManager.fileExists(atPath: path) {
@@ -406,6 +461,7 @@ final class ArchiveStore: ObservableObject {
         }
         chats.importConversations(archive.conversations)
         documents.restoreTabs(archive.tabs)
+        note = imageNote
         // Everything is back; an archive file that will not delete only
         // reappears in the list on the next launch.
         try? delete(id)
@@ -429,6 +485,8 @@ final class ArchiveStore: ObservableObject {
     }
 
     func dismissFailure() { failure = nil }
+
+    func dismissNote() { note = nil }
 
     // MARK: - Disk
 

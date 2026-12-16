@@ -565,6 +565,30 @@ final class WorkUnitStore: ObservableObject {
         _ = try? podman(["rm", "-f", Self.containerName(for: unit.id)])
     }
 
+    /// The tag an archive commits the unit's container image to, derived from
+    /// the unit id so a restoring machine loads it under the same name.
+    nonisolated static func handoffImageTag(for id: WorkUnit.ID) -> String {
+        "workbench-handoff-" + String(id.uuidString.prefix(8)).lowercased()
+    }
+
+    /// Commits the unit's container to an image and writes it to `url` —
+    /// what an archive carries so the container's installed packages and
+    /// environment survive the trip to another machine. Throws when the
+    /// container does not exist (no terminal ever opened in the unit) or
+    /// podman is unavailable; the caller treats that as best-effort, because
+    /// the workspace, records and transcripts are what matter.
+    func exportContainerImage(for unit: WorkUnit, to url: URL) throws {
+        let tag = Self.handoffImageTag(for: unit.id)
+        _ = try podman(["commit", Self.containerName(for: unit.id), tag])
+        _ = try podman(["save", "-o", url.path, tag])
+    }
+
+    /// Loads a container image file — one an archive carried — into the
+    /// local podman store, under the tag it was saved with.
+    func importContainerImage(from url: URL) throws {
+        _ = try podman(["load", "-i", url.path])
+    }
+
     // MARK: - Selection
 
     var selectedWorkUnit: WorkUnit? {

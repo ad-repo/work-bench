@@ -31,6 +31,16 @@ final class PodmanRecorder: @unchecked Sendable {
                 throw NSError(domain: "PodmanRecorder", code: 1,
                               userInfo: [NSLocalizedDescriptionKey: "no such container"])
             }
+            // `podman save -o <path> <tag>` writes a real file so the
+            // archive's tar step has something to compress; a load reads it
+            // back. Everything else just records.
+            if arguments.first == "save",
+               let outputIndex = arguments.firstIndex(of: "-o"),
+               arguments.indices.contains(outputIndex + 1) {
+                try? "stub-image-\(UUID().uuidString)".write(to: URL(fileURLWithPath: arguments[outputIndex + 1]),
+                                                             atomically: true,
+                                                             encoding: .utf8)
+            }
             return ""
         }
     }
@@ -77,6 +87,50 @@ struct ContainerTerminalTests {
         }
 
         func cleanUp() {
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
+
+    /// The archive round-trip fixture: a real ArchiveStore (real tar) against
+    /// a store whose podman is a recorder, so the image's ride through the
+    /// tarball is exercised for real.
+    @MainActor
+    private struct ArchiveFixture {
+        let root: URL
+        let reviewsDirectory: URL
+        let archivesDirectory: URL
+        let recorder: PodmanRecorder
+        let workUnits: WorkUnitStore
+        let store: DocumentStore
+        let chats: ChatStore
+        let archives: ArchiveStore
+
+        init() {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("container-archive-\(UUID().uuidString)", isDirectory: true)
+                .standardizedFileURL
+            self.root = root
+            reviewsDirectory = root.appendingPathComponent("Reviews", isDirectory: true)
+            archivesDirectory = root.appendingPathComponent("Archives", isDirectory: true)
+            let recorder = PodmanRecorder()
+            self.recorder = recorder
+            workUnits = WorkUnitStore(reviewsDirectory: reviewsDirectory,
+                                      git: { _, _ in
+                                          throw NSError(domain: "ContainerTerminalTests", code: 1,
+                                                        userInfo: [NSLocalizedDescriptionKey: "git must not run here"])
+                                      },
+                                      podman: recorder.runner,
+                                      podmanBinaryPath: { "/usr/bin/podman" })
+            store = DocumentStore(hasLiveTerminalProcess: { _ in false },
+                                  removeTerminalSession: { _ in },
+                                  sessionDefaults: makeScratchDefaults(),
+                                  labels: LabelStore(storageURL: root.appendingPathComponent("labels.json")))
+            chats = ChatFixture(chatStorageURL: nil).chat
+            archives = ArchiveStore(directory: archivesDirectory)
+        }
+
+        func cleanUp() {
+            store.closeAll()
             try? FileManager.default.removeItem(at: root)
         }
     }
@@ -214,6 +268,126 @@ struct ContainerTerminalTests {
         #expect(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id) == nil)
         let note = try #require(fixture.workUnits.containerFallbackNote)
         #expect(note.contains("podman is not installed"))
+    }
+
+    @Test("a container group's archive carries its committed image, and restore loads it")
+    func archiveCarriesAndRestoresImage() async throws {
+        let fixture = ArchiveFixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "docker.io/library/ubuntu:24.04"),
+                                       for: group.id)
+        // The group had a terminal open at some point, so its container
+        // exists to commit.
+        fixture.recorder.containerExists = true
+
+        let archive = try await fixture.archives.archive(group.id,
+                                                         workUnits: fixture.workUnits,
+                                                         documents: fixture.store,
+                                                         chats: fixture.chats)
+
+        #expect(archive.imageFile == "image.tar")
+        #expect(fixture.archives.note == nil)
+        let tag = WorkUnitStore.handoffImageTag(for: group.id)
+        let commit = fixture.recorder.recorded(startingWith: "commit")
+        #expect(commit == [["commit", WorkUnitStore.containerName(for: group.id), tag]])
+        let save = fixture.recorder.recorded(startingWith: "save")
+        #expect(save.count == 1)
+        #expect(save.first?.dropFirst().first == "-o")
+
+        try await fixture.archives.restore(archive.id,
+                                           workUnits: fixture.workUnits,
+                                           documents: fixture.store,
+                                           chats: fixture.chats)
+
+        let load = fixture.recorder.recorded(startingWith: "load")
+        #expect(load.count == 1)
+        #expect(load.first?.contains("-i") == true)
+        // The restored unit points at the committed image, so its installed
+        // packages survive; the container is created from it on the next
+        // terminal open.
+        let restored = try #require(fixture.workUnits.unit(group.id))
+        #expect(restored.container?.image == tag)
+
+        // And its next terminal creates the container from that image.
+        fixture.recorder.containerExists = false
+        _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
+        let run = fixture.recorder.recorded(startingWith: "run").last
+        #expect(run?.contains(tag) == true)
+    }
+
+    @Test("archiving without a working podman skips the image and says so")
+    func archiveWithoutPodmanSkipsImage() async throws {
+        let fixture = ArchiveFixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "img"), for: group.id)
+        fixture.recorder.failure = "podman machine not running"
+
+        let archive = try await fixture.archives.archive(group.id,
+                                                         workUnits: fixture.workUnits,
+                                                         documents: fixture.store,
+                                                         chats: fixture.chats)
+
+        // The archive still carries everything that matters; the note says
+        // what was skipped.
+        #expect(archive.imageFile == nil)
+        let note = try #require(fixture.archives.note)
+        #expect(note.contains("image was not included"))
+        fixture.archives.dismissNote()
+        #expect(fixture.archives.note == nil)
+    }
+
+    @Test("a restore whose image will not load still restores the group")
+    func restoreWithUnloadableImageStillRestores() async throws {
+        let fixture = ArchiveFixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "docker.io/library/ubuntu:24.04"),
+                                       for: group.id)
+        fixture.recorder.containerExists = true
+        let archive = try await fixture.archives.archive(group.id,
+                                                         workUnits: fixture.workUnits,
+                                                         documents: fixture.store,
+                                                         chats: fixture.chats)
+        #expect(archive.imageFile == "image.tar")
+
+        // The restoring machine cannot load the image (podman missing
+        // there, say). Everything else comes back; the container is created
+        // from the base image on the next terminal open.
+        fixture.recorder.failure = "no podman here"
+        try await fixture.archives.restore(archive.id,
+                                           workUnits: fixture.workUnits,
+                                           documents: fixture.store,
+                                           chats: fixture.chats)
+
+        let restored = try #require(fixture.workUnits.unit(group.id))
+        #expect(restored.container?.image == "docker.io/library/ubuntu:24.04")
+        let note = try #require(fixture.archives.note)
+        #expect(note.contains("could not be loaded"))
+    }
+
+    @Test("archives without an image file decode as before")
+    func legacyArchiveDecodesWithoutImage() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let group = WorkUnit(title: "Notes",
+                             createdAt: Date(timeIntervalSince1970: 0))
+        let archive = GroupArchive(id: UUID(), title: "Notes",
+                                   archivedAt: Date(timeIntervalSince1970: 0),
+                                   units: [ArchivedUnit(unit: group, payloadPath: nil)],
+                                   tabs: SavedView(name: "Notes", paths: []),
+                                   conversations: [:],
+                                   bundledFiles: [:],
+                                   payloadBytes: 0)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let restored = try decoder.decode(GroupArchive.self, from: encoder.encode(archive))
+        #expect(restored.imageFile == nil)
+        #expect(restored.units == archive.units)
     }
 
     @Test("deleting a unit removes its container")

@@ -1149,3 +1149,46 @@ with the unit.
       session creation, so a first-open image pull can beachball the UI
       briefly; later opens are instant because the container exists
 
+# Portable archives with container images
+
+Archiving a container-backed group now commits its container
+(`podman commit` + `podman save`) into the tarball as `image.tar`, so a
+worker on any Mac or Linux machine restores the group with its
+installed packages and environment intact. The group overview surfaces
+the container's independent restrictions.
+
+- [x] `GroupArchive.imageFile` — optional, so archives from before
+      containers existed decode unchanged (nil also covers no container,
+      or a skipped image)
+- [x] Archive: `podman commit workbench-<id8> workbench-handoff-<id8>` +
+      `podman save` into the staging folder; the tarball carries
+      manifest + files/ + image.tar + the workspace. Best-effort: a
+      missing podman or a container that never existed skips the image
+      and `ArchiveStore.note` (a new alert, distinct from failures) says
+      what was skipped — the workspace, records and transcripts always
+      ride along
+- [x] Restore: `podman load` the image and re-point the restored unit's
+      spec at the `workbench-handoff-<id8>` tag, so the recreated
+      container keeps its installed state. A load that fails (no podman
+      on the target machine) still restores everything; the container is
+      recreated from the base image on the next terminal open, and the
+      note says which happened
+- [x] Restriction toggles in the group overview's Container row (same
+      alert — no new windows): network checkbox and workspace mount
+      (read-write / read-only / sealed); the sealed mode's divergence —
+      app panes still show the host folder the container cannot see — is
+      spelled out in the alert and the Restrictions row
+- [x] A Linux worker without the app: the payload carries `image.tar`
+      and the workspace side by side, so `podman load` + `podman run -v`
+      continues the work (the workspace is mounted, not baked into the
+      image — noted as a divergence from the plan's wording)
+- [x] Tests: archive carries the image with the right commit/save/load
+      command sequence (recording fake podman + real tar), restored spec
+      points at the handoff tag, podman-less archive and restore degrade
+      with notes, legacy manifest decodes without imageFile
+- [x] `swift build` / `swift test` — 395 tests pass (304 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: archive a container group with installed packages, restore
+      on another machine (or the same), open a terminal and confirm the
+      packages are still there (not run: needs podman and a live app)
+

@@ -69,6 +69,13 @@ struct ArchiveActivityModifier: ViewModifier {
             } message: {
                 Text(archives.failure ?? "")
             }
+            .alert("Archive Note",
+                   isPresented: Binding(get: { archives.note != nil },
+                                        set: { if !$0 { archives.dismissNote() } })) {
+                Button("OK", role: .cancel) { archives.dismissNote() }
+            } message: {
+                Text(archives.note ?? "")
+            }
     }
 }
 
