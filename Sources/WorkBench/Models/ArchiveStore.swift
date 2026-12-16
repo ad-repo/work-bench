@@ -82,27 +82,32 @@ extension GroupArchive {
 
         var copy = self
         copy.units = units.map { entry -> ArchivedUnit in
-            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else {
-                return entry
-            }
+            guard let payloadPath = entry.payloadPath else { return entry }
             let unit = entry.unit
-            let worktree = URL(fileURLWithPath: newRoot)
-                .appendingPathComponent(payloadPath, isDirectory: true)
-                .appendingPathComponent("worktree", isDirectory: true)
-                .standardizedFileURL.path
-            return ArchivedUnit(unit: WorkUnit(id: unit.id,
-                                               sourceURL: unit.sourceURL,
-                                               kind: unit.kind,
-                                               issueReference: unit.issueReference,
-                                               title: unit.title,
-                                               worktreePath: worktree,
-                                               labelIDs: unit.labelIDs,
-                                               colorHex: unit.colorHex,
-                                               isExpanded: unit.isExpanded,
-                                               createdAt: unit.createdAt,
-                                               parentID: unit.parentID,
-                                               baseFolderPath: unit.baseFolderPath.map(moved)),
-                                payloadPath: payloadPath)
+            if unit.hasWorktree {
+                let worktree = URL(fileURLWithPath: newRoot)
+                    .appendingPathComponent(payloadPath, isDirectory: true)
+                    .appendingPathComponent("worktree", isDirectory: true)
+                    .standardizedFileURL.path
+                return ArchivedUnit(unit: WorkUnit(id: unit.id,
+                                                   sourceURL: unit.sourceURL,
+                                                   kind: unit.kind,
+                                                   issueReference: unit.issueReference,
+                                                   title: unit.title,
+                                                   worktreePath: worktree,
+                                                   labelIDs: unit.labelIDs,
+                                                   colorHex: unit.colorHex,
+                                                   isExpanded: unit.isExpanded,
+                                                   createdAt: unit.createdAt,
+                                                   parentID: unit.parentID,
+                                                   baseFolderPath: unit.baseFolderPath.map(moved)),
+                                    payloadPath: payloadPath)
+            }
+            // A group's workspace is its base folder, pinned to the old
+            // reviews root by the payload path, so it re-bases the same way.
+            var group = unit
+            group.baseFolderPath = unit.baseFolderPath.map(moved)
+            return ArchivedUnit(unit: group, payloadPath: payloadPath)
         }
         var view = tabs
         view.paths = view.paths.map(moved)
@@ -135,14 +140,22 @@ extension GroupArchive {
     }
 
     /// The reviews folder the archive's units were archived under, as pinned
-    /// down by a unit's absolute worktree path and its stored relative
-    /// folder: `worktreePath` is `<reviews>/<payloadPath>/worktree`.
+    /// down by a unit's absolute folder and its stored relative path: a git
+    /// unit's `worktreePath` is `<reviews>/<payloadPath>/worktree`, and a
+    /// group's workspace `baseFolderPath` is `<reviews>/<payloadPath>`.
     private static func archivedReviewsFolder(of units: [ArchivedUnit]) -> String? {
         for entry in units {
-            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else { continue }
-            let unitFolder = URL(fileURLWithPath: entry.unit.worktreePath)
-                .deletingLastPathComponent().standardizedFileURL.path
-            guard unitFolder.hasSuffix("/" + payloadPath) else { continue }
+            guard let payloadPath = entry.payloadPath else { continue }
+            let absolutePath: String?
+            if entry.unit.hasWorktree {
+                absolutePath = URL(fileURLWithPath: entry.unit.worktreePath)
+                    .deletingLastPathComponent().standardizedFileURL.path
+            } else if let baseFolderPath = entry.unit.baseFolderPath {
+                absolutePath = URL(fileURLWithPath: baseFolderPath).standardizedFileURL.path
+            } else {
+                continue
+            }
+            guard let unitFolder = absolutePath, unitFolder.hasSuffix("/" + payloadPath) else { continue }
             return String(unitFolder.dropLast(payloadPath.count + 1))
         }
         return nil
@@ -315,12 +328,15 @@ final class ArchiveStore: ObservableObject {
         let files = staging.appendingPathComponent("files", isDirectory: true)
         try fileManager.createDirectory(at: files, withIntermediateDirectories: true)
 
+        // Every payload root — a git unit's folder or a group's workspace —
+        // so documents inside them ride in the payload folder and are not
+        // also copied into files/.
         let payloadPaths = archive.units.compactMap(\.payloadPath)
-        let worktreeRoots = payloadPaths.map {
+        let payloadRoots = payloadPaths.map {
             workUnits.reviewsDirectory.appendingPathComponent($0).standardizedFileURL.path + "/"
         }
         for (index, path) in archive.tabs.paths.enumerated()
-        where !worktreeRoots.contains(where: { path.hasPrefix($0) }) {
+        where !payloadRoots.contains(where: { path.hasPrefix($0) }) {
             let entry = "\(index)-\(URL(fileURLWithPath: path).lastPathComponent)"
             // A file that is already gone has nothing to bundle.
             guard (try? fileManager.copyItem(at: URL(fileURLWithPath: path),

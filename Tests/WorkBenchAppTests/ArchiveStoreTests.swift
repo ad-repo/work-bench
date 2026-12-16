@@ -82,7 +82,7 @@ struct ArchiveStoreTests {
 
         let clone = try await fixture.workUnits.createClone(repositoryURLString: "https://github.com/owner/repo.git",
                                                             issueReference: nil)
-        let child = fixture.workUnits.createGroup(title: "Notes", parentID: clone.id)
+        let child = try fixture.workUnits.createGroup(title: "Notes", parentID: clone.id)
         let readme = try fixture.file("README.md", in: clone.worktreeURL, contents: "# Worktree file\n")
         let outside = try fixture.file("plan.md", contents: "# Outside plan\n")
         fixture.store.open(url: readme, workUnitID: clone.id)
@@ -137,7 +137,7 @@ struct ArchiveStoreTests {
     func bundledCopyDoesNotOverwrite() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
-        let group = fixture.workUnits.createGroup(title: "Plans")
+        let group = try fixture.workUnits.createGroup(title: "Plans")
         let plan = try fixture.file("plan.md", contents: "old\n")
         fixture.store.open(url: plan, workUnitID: group.id)
 
@@ -152,7 +152,7 @@ struct ArchiveStoreTests {
     func unsavedEditsBlock() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
-        let group = fixture.workUnits.createGroup(title: "Drafts")
+        let group = try fixture.workUnits.createGroup(title: "Drafts")
         let note = try fixture.file("note.md")
         fixture.store.open(url: note, workUnitID: group.id)
         let document = try #require(fixture.store.documents.first)
@@ -170,7 +170,7 @@ struct ArchiveStoreTests {
     func tarFailureRollsBack() async throws {
         let fixture = Fixture(tar: { _ in throw ArchiveError.tarFailed("disk full") })
         defer { fixture.cleanUp() }
-        let group = fixture.workUnits.createGroup(title: "Drafts")
+        let group = try fixture.workUnits.createGroup(title: "Drafts")
         let note = try fixture.file("note.md")
         fixture.store.open(url: note, workUnitID: group.id)
 
@@ -205,8 +205,8 @@ struct ArchiveStoreTests {
     func restoreParent() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
-        let parent = fixture.workUnits.createGroup(title: "Release")
-        let child = fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
+        let parent = try fixture.workUnits.createGroup(title: "Release")
+        let child = try fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
 
         let first = try await fixture.archive(child.id)
         #expect(fixture.workUnits.units.map(\.id) == [parent.id])
@@ -224,7 +224,7 @@ struct ArchiveStoreTests {
     func listAndDelete() async throws {
         let fixture = Fixture()
         defer { fixture.cleanUp() }
-        let group = fixture.workUnits.createGroup(title: "Plans")
+        let group = try fixture.workUnits.createGroup(title: "Plans")
         let archive = try await fixture.archive(group.id)
 
         let reopened = ArchiveStore(directory: fixture.archivesDirectory)
@@ -360,7 +360,7 @@ struct ArchiveStoreTests {
         defer { source.cleanUp() }
         let clone = try await source.workUnits.createClone(repositoryURLString: "https://github.com/owner/repo.git",
                                                            issueReference: nil)
-        let child = source.workUnits.createGroup(title: "Notes", parentID: clone.id)
+        let child = try source.workUnits.createGroup(title: "Notes", parentID: clone.id)
         let payloadPath = try #require(source.workUnits.managedRelativePath(of: clone))
         let readme = try source.file("README.md", in: clone.worktreeURL, contents: "# Worktree file\n")
         let plan = try source.file("plan.md")

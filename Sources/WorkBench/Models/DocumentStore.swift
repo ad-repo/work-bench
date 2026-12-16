@@ -380,13 +380,20 @@ final class DocumentStore: ObservableObject {
     }
 
     /// The unit a new terminal belongs to: the selected one, or the unit the
-    /// visible terminal, browser or file browser is nested in. A unit qualifies
-    /// when it has a base folder or a worktree to open in; empty groups without
-    /// either organize files only.
+    /// visible terminal, browser or file browser is nested in. A group
+    /// qualifies once it has a base folder or worktree to open in — a group
+    /// without either gets a managed workspace right here, because opening a
+    /// tab in it is the moment the folder is needed.
     private func activeWorkUnit(_ workUnits: WorkUnitStore) -> WorkUnit? {
         func browsingUnit(_ unit: WorkUnit?) -> WorkUnit? {
-            guard let unit, unit.browsingRootURL != nil else { return nil }
-            return unit
+            guard let unit else { return nil }
+            if unit.kind == .group {
+                guard workUnits.ensureWorkspace(for: unit.id) != nil else { return nil }
+                // The fresh copy carries the workspace ensureWorkspace may
+                // have just created; the argument was taken before it.
+                return workUnits.unit(unit.id) ?? unit
+            }
+            return unit.browsingRootURL != nil ? unit : nil
         }
         if let unit = browsingUnit(workUnits.activeUnit(forSelectedTerminal: selectedTerminal)) {
             return unit

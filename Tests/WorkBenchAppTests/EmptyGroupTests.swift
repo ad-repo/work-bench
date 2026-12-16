@@ -49,7 +49,7 @@ struct EmptyGroupTests {
         defer { fixture.store.closeAll() }
 
         let label = try #require(fixture.labels.createLabel(named: "Release"))
-        let group = fixture.workUnits.createGroup(title: "  Release notes  ",
+        let group = try fixture.workUnits.createGroup(title: "  Release notes  ",
                                                   labelIDs: [label.id])
 
         #expect(group.kind == .group)
@@ -57,7 +57,15 @@ struct EmptyGroupTests {
         #expect(group.sourceURL == WorkUnit.emptySourceURL)
         #expect(group.worktreePath.isEmpty)
         #expect(!group.hasWorktree)
-        #expect(!FileManager.default.fileExists(atPath: fixture.reviewsDirectory.path))
+        // The group owns a managed workspace folder under the reviews
+        // folder, carrying the starter OpenCode project configuration.
+        let workspace = try #require(group.baseFolderURL)
+        #expect(workspace.standardizedFileURL.path
+            .hasPrefix(fixture.reviewsDirectory.standardizedFileURL.path + "/"))
+        #expect(FileManager.default.fileExists(atPath: workspace.path))
+        let config = workspace.appendingPathComponent(".opencode")
+            .appendingPathComponent("opencode.jsonc")
+        #expect(FileManager.default.fileExists(atPath: config.path))
         #expect(fixture.workUnits.selectedWorkUnitID == group.id)
 
         let reopened = WorkUnitStore(reviewsDirectory: fixture.reviewsDirectory) { _, _ in "" }
@@ -75,6 +83,8 @@ struct EmptyGroupTests {
 
         try fixture.workUnits.delete(group.id)
         #expect(fixture.workUnits.unit(group.id) == nil)
+        // Deleting the group removes its generated workspace with it.
+        #expect(!FileManager.default.fileExists(atPath: workspace.path))
     }
 
     @Test("older work unit records decode without a kind or label IDs")
@@ -107,7 +117,7 @@ struct EmptyGroupTests {
         let url = try fixture.file(named: "notes.md")
         fixture.store.open(url: url)
         let document = try #require(fixture.store.selectedDocument)
-        let group = fixture.workUnits.createGroup(title: "Notes")
+        let group = try fixture.workUnits.createGroup(title: "Notes")
         fixture.store.moveDocument(document.id, to: group.id)
 
         #expect(fixture.store.documents(inWorkUnit: group.id).map(\.id) == [document.id])
@@ -135,7 +145,7 @@ struct EmptyGroupTests {
         fixture.store.open(url: url)
         let document = try #require(fixture.store.selectedDocument)
         fixture.store.edit(document.id, text: "# Edited draft\n")
-        let group = fixture.workUnits.createGroup(title: "Drafts")
+        let group = try fixture.workUnits.createGroup(title: "Drafts")
         fixture.store.moveDocument(document.id, to: group.id)
 
         try fixture.workUnits.delete(group.id)
@@ -157,7 +167,7 @@ struct EmptyGroupTests {
         let secondURL = try fixture.file(named: "second.txt")
         fixture.store.open(url: firstURL)
         let first = try #require(fixture.store.selectedDocument)
-        let group = fixture.workUnits.createGroup(title: "Dropped")
+        let group = try fixture.workUnits.createGroup(title: "Dropped")
 
         let accepted = fixture.store.moveDroppedFiles([
             NSItemProvider(object: firstURL as NSURL),
@@ -200,16 +210,19 @@ struct EmptyGroupTests {
         #expect(SidebarItem.workUnitID(fromRowID: SidebarItem.groupChatRowID(for: release.id)) == nil)
     }
 
-    @Test("a selected empty group does not own a new terminal")
-    func emptyGroupDoesNotOwnTerminal() {
+    @Test("a selected group owns a new terminal in its workspace")
+    func selectedGroupOwnsTerminalInWorkspace() throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         defer { fixture.store.closeAll() }
 
-        let group = fixture.workUnits.createGroup(title: "Loose files")
+        let group = try fixture.workUnits.createGroup(title: "Loose files")
+        let workspace = try #require(group.baseFolderURL)
+        #expect(FileManager.default.fileExists(atPath: workspace.path))
         let terminal = fixture.store.openTerminalInActiveWorkUnit(workUnits: fixture.workUnits)
 
-        #expect(terminal.workUnitID == nil)
+        #expect(terminal.workUnitID == group.id)
+        #expect(terminal.workingDirectory == workspace)
         #expect(terminal.title != TerminalTab.worktreeConsoleTitle)
         #expect(fixture.workUnits.selectedWorkUnitID == group.id)
     }
@@ -223,7 +236,7 @@ struct EmptyGroupTests {
         let folder = fixture.root.appendingPathComponent("Docs", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let target = folder.appendingPathComponent("Release plan.md")
-        let group = fixture.workUnits.createGroup(title: "Planning")
+        let group = try fixture.workUnits.createGroup(title: "Planning")
 
         let document = try #require(try fixture.store.openNewMarkdown(at: target,
                                                                       workUnitID: group.id))
@@ -242,11 +255,11 @@ struct EmptyGroupTests {
 
         let url = try fixture.file(named: "selected.md")
         fixture.store.open(url: url)
-        let group = fixture.workUnits.createGroup(title: "Scratch")
+        let group = try fixture.workUnits.createGroup(title: "Scratch")
         let terminal = fixture.store.openTerminal(inGroup: group)
 
         #expect(terminal.workUnitID == group.id)
-        #expect(terminal.workingDirectory == FileManager.default.homeDirectoryForCurrentUser)
+        #expect(terminal.workingDirectory == group.baseFolderURL)
         #expect(!terminal.usesFixedTitle)
         #expect(terminal.title != TerminalTab.worktreeConsoleTitle)
         #expect(fixture.store.selectedTerminalID == terminal.id)
@@ -262,7 +275,7 @@ struct EmptyGroupTests {
         let secondURL = try fixture.file(named: "second.md")
         fixture.store.open(urls: [firstURL])
         let first = try #require(fixture.store.selectedDocument)
-        let group = fixture.workUnits.createGroup(title: "Reading")
+        let group = try fixture.workUnits.createGroup(title: "Reading")
 
         fixture.store.open(urls: [firstURL, secondURL], workUnitID: group.id)
 

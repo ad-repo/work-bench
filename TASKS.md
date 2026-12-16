@@ -1024,3 +1024,37 @@ group, and records saved before this state existed reopen collapsed.
       62 kit, 29 chat)
 - [ ] Manual: expand one group, quit, relaunch, and confirm only that group
       reopens expanded
+
+# Group workspaces
+
+Every group now owns a managed workspace folder under the reviews folder —
+the way a clone gets its worktree — so a group's terminals, Markdown files
+and file browsers have a place to live, and archiving the group carries that
+place (including its `.opencode/opencode.jsonc` starter) to another machine.
+
+- [x] `WorkUnitStore.createGroup` makes the workspace (`group-<slug>-<uuid8>`)
+      unless the user chose an existing folder; every new-tab flow
+      (⌘T terminal, New Terminal/Markdown/File Browser menu items, Files…
+      panel) opens in it
+- [x] `WorkUnitStore.ensureWorkspace(for:)` migrates groups created before
+      workspaces existed the first time a tab needs one, and keeps a
+      user-chosen base folder untouched
+- [x] Starter `.opencode/opencode.jsonc` written into each workspace, so a
+      group's MCP servers ride along in archives; secrets stay out by
+      pointing at `{env:NAME}` substitution
+- [x] Archiving carries the workspace in the payload (documents inside it
+      are not also bundled), restore puts it back under the reviews folder,
+      and relocation re-bases it onto the restoring machine's folders
+- [x] Deleting a group removes its generated workspace; a chosen folder
+      survives, and both delete confirmations say which happens
+- [x] `OpenCodeHandoff` exports sessions that ran in group workspaces too
+- [x] Tests: workspace creation, lazy migration, archive round-trip with
+      payload/bundled split, delete semantics, relocation of a
+      group-workspace archive, and generated-name recognition
+      (`GroupWorkspaceTests.swift`, plus updates across the group suites)
+- [x] `swift build` / `swift test` — 376 tests pass (285 app / 31 suites,
+      62 kit, 29 chat)
+- [ ] Manual: create a group, open a terminal in it, archive it on one
+      machine and restore on another (not run: needs a live app and a second
+      reviews folder)
+

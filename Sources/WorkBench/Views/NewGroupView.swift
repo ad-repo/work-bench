@@ -18,9 +18,10 @@ struct NewGroupView: View {
     @State private var title = ""
     @State private var issueReference = ""
     @State private var baseFolderPath: String?
-    /// Whether the app should create a fresh folder for the group instead of
-    /// using an existing one, mirroring how a clone gets its worktree.
-    @State private var createsBaseFolder = false
+    /// Whether the app should create a managed workspace folder for the
+    /// group — the default — instead of using one the user chose, mirroring
+    /// how a clone gets its worktree.
+    @State private var createsBaseFolder = true
     @State private var selectedLabelIDs: Set<UUID> = []
     @State private var errorMessage: String?
 
@@ -79,25 +80,25 @@ struct NewGroupView: View {
         .frame(width: 420)
     }
 
-    /// The optional folder every new tab in the group starts from. The user can
-    /// point at an existing folder or have the app create one for the group,
-    /// the way a clone gets a managed worktree.
+    /// The workspace every new tab in the group starts from. The default is a
+    /// managed folder the app creates under Reviews, like a worktree; the user
+    /// can instead point at an existing folder.
     private var baseFolderSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Base Folder (optional)")
+            Text("Workspace Folder")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Toggle("Create a folder for this group", isOn: $createsBaseFolder)
+            Toggle("Create a workspace folder for this group", isOn: $createsBaseFolder)
                 .onChange(of: createsBaseFolder) { _, isOn in
                     if isOn { baseFolderPath = nil }
                 }
             if createsBaseFolder {
-                Text("A new folder will be created in the Reviews folder, like a worktree. New tabs in this group open there.")
+                Text("A workspace folder will be created in the Reviews folder, like a worktree. New tabs in this group open there; archiving or deleting the group removes it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    Text(baseFolderPath ?? "None — new tabs open in your home folder")
+                    Text(baseFolderPath ?? "None chosen — a workspace folder will be created")
                         .font(.callout)
                         .foregroundStyle(baseFolderPath == nil ? .secondary : .primary)
                         .lineLimit(1)
@@ -137,23 +138,21 @@ struct NewGroupView: View {
             errorMessage = "Enter a name for the group."
             return
         }
-        var folderPath = baseFolderPath
-        if createsBaseFolder {
-            do {
-                folderPath = try workUnits.createGroupFolder(named: trimmed).path
-            } catch {
-                errorMessage = "The group folder could not be created: \(error.localizedDescription)"
-                return
-            }
-        }
         // Creating a group shows its overview, not a previous group's chat.
         store.deselectChat()
-        workUnits.createGroup(title: trimmed,
-                              labelIDs: Array(selectedLabelIDs),
-                              parentID: parent?.id,
-                              issueReference: issueReference,
-                              baseFolderPath: folderPath)
-        dismiss()
+        do {
+            _ = try workUnits.createGroup(title: trimmed,
+                                          labelIDs: Array(selectedLabelIDs),
+                                          parentID: parent?.id,
+                                          issueReference: issueReference,
+                                          // A chosen folder overrides the
+                                          // managed workspace; otherwise
+                                          // createGroup makes one.
+                                          baseFolderPath: createsBaseFolder ? nil : baseFolderPath)
+            dismiss()
+        } catch {
+            errorMessage = "The group could not be created: \(error.localizedDescription)"
+        }
     }
 
     private func promptForNewLabel() {

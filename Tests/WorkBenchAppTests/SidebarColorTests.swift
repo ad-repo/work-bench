@@ -144,7 +144,7 @@ struct SidebarColorTests {
             .appendingPathComponent("Reviews", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: reviews.deletingLastPathComponent()) }
         let workUnits = WorkUnitStore(reviewsDirectory: reviews, git: { _, _ in "" })
-        let group = workUnits.createGroup(title: "Release")
+        let group = try workUnits.createGroup(title: "Release")
         workUnits.setColor("#D6409F", for: group.id)
 
         // Nested tabs keep their own stored colors, but the nest's color
@@ -217,7 +217,7 @@ struct SidebarColorTests {
         let terminal = store.openTerminal(in: root)
         let browser = store.openBrowserTab(url: URL(string: "https://example.com")!)
         let fileBrowser = store.openFileBrowser(rootURL: root)
-        let group = workUnits.createGroup(title: "Release")
+        let group = try workUnits.createGroup(title: "Release")
 
         SidebarItem.open(document, []).applyColor("#0091FF", store: store, workUnits: workUnits)
         SidebarItem.terminal(terminal).applyColor("#46A758", store: store, workUnits: workUnits)
@@ -283,7 +283,7 @@ struct SidebarColorTests {
             try? FileManager.default.removeItem(at: dir.deletingLastPathComponent())
         }
         let store = WorkUnitStore(reviewsDirectory: dir, git: { _, _ in "" })
-        let unit = store.createGroup(title: "Release")
+        let unit = try store.createGroup(title: "Release")
         store.setColor("#D6409F", for: unit.id)
         #expect(store.units.first?.colorHex == "#D6409F")
 

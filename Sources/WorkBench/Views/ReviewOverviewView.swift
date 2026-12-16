@@ -244,12 +244,15 @@ struct ReviewOverviewView: View {
 
     private var confirmationMessage: String {
         if isEmptyGroup {
-            "The group will be removed. Its files stay open at the top level."
-        } else if unit.hasWorktree {
-            "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
-        } else {
-            "The work unit will be removed. Its open files stay on disk."
+            if let base = unit.baseFolderURL, workUnits.isManagedUnitDirectory(base) {
+                return "The group and its workspace folder will be removed from disk. Open documents stay open; files inside the workspace are deleted. This cannot be undone."
+            }
+            return "The group will be removed. Its files stay open at the top level."
         }
+        if unit.hasWorktree {
+            return "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
+        }
+        return "The work unit will be removed. Its open files stay on disk."
     }
 
     private func openSourceInBrowser() {

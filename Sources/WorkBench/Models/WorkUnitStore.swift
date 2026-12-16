@@ -127,25 +127,37 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Creates an empty group that organizes open files without a repository
-    /// or worktree, selects it and persists it with the other groups. A
-    /// `parentID` nests the new group inside another one; `issueReference`
-    /// links its Jira/GitHub issue, and `baseFolderPath` is the folder new
-    /// tabs in the group start from.
+    /// or worktree, selects it and persists it with the other groups. Every
+    /// group owns a managed workspace folder — the folder new tabs in it
+    /// start from — unless `baseFolderPath` overrides it with a folder the
+    /// user chose. A `parentID` nests the new group inside another one, and
+    /// `issueReference` links its Jira/GitHub issue.
     @discardableResult
     func createGroup(title: String,
                      labelIDs: [UUID] = [],
                      parentID: WorkUnit.ID? = nil,
                      issueReference: String? = nil,
-                     baseFolderPath: String? = nil) -> WorkUnit {
+                     baseFolderPath: String? = nil) throws -> WorkUnit {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let issue = issueReference?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The one place "create a folder for this group" lives: a nil base
+        // folder means the store makes the group a managed workspace, the
+        // way a clone gets its worktree.
+        let folderPath: String?
+        if let baseFolderPath {
+            folderPath = Self.normalizedBaseFolder(baseFolderPath)
+        } else {
+            let folder = try createGroupFolder(named: trimmed.isEmpty ? "Untitled Group" : trimmed)
+            installWorkspaceTemplate(in: folder)
+            folderPath = folder.standardizedFileURL.path
+        }
         let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
                             labelIDs: labelIDs,
                             isExpanded: true,
                             createdAt: now(),
                             parentID: parentID,
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
-                            baseFolderPath: Self.normalizedBaseFolder(baseFolderPath))
+                            baseFolderPath: folderPath)
         units.append(unit)
         selectedWorkUnitID = unit.id
         persist()
@@ -162,10 +174,35 @@ final class WorkUnitStore: ObservableObject {
         persist()
     }
 
+    /// Gives a group a managed workspace folder if it has none — no base
+    /// folder on disk, as with groups created before workspaces existed —
+    /// and returns the folder its new tabs should open in. Git-backed
+    /// units keep their worktree (or base folder) untouched; a group whose
+    /// base folder still exists keeps it, chosen folder or workspace alike.
+    /// Returns nil when the unit is unknown or no usable folder exists.
+    @discardableResult
+    func ensureWorkspace(for id: WorkUnit.ID) -> URL? {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return nil }
+        let unit = units[index]
+        guard unit.kind == .group else { return unit.browsingRootURL }
+        if let base = unit.baseFolderURL,
+           fileManager.fileExists(atPath: base.path) {
+            return base
+        }
+        // A group without a workspace gets one the first time a tab is
+        // created in it — no launch-time disk churn for old records.
+        guard let folder = try? createGroupFolder(named: unit.title) else { return nil }
+        units[index].baseFolderPath = folder.standardizedFileURL.path
+        installWorkspaceTemplate(in: folder)
+        persist()
+        return folder
+    }
+
     /// Creates an empty folder under the reviews folder for a new group and
     /// returns its path, mirroring how a clone or pull request gets a managed
-    /// worktree folder. The name is the group title plus a short unique suffix.
-    /// The folder belongs to the user: deleting the group leaves it on disk.
+    /// worktree folder. The name is `group-` plus the group title and a short
+    /// unique suffix. The folder is app-owned: archiving or deleting the
+    /// group removes it.
     func createGroupFolder(named title: String) throws -> URL {
         let directory = reviewsDirectory.appendingPathComponent(
             Self.groupFolderName(for: title), isDirectory: true)
@@ -173,14 +210,40 @@ final class WorkUnitStore: ObservableObject {
         return directory
     }
 
-    /// A filesystem-safe, unique folder name for a new group, e.g.
-    /// `release-notes-1a2b3c4d`.
+    /// A filesystem-safe, unique workspace name for a new group, e.g.
+    /// `group-release-notes-1a2b3c4d`.
     private static func groupFolderName(for title: String) -> String {
         let slug = title.lowercased()
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        let base = slug.isEmpty ? "group" : String(slug.prefix(40))
-        return "\(base)-\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let base = slug.isEmpty ? "workspace" : String(slug.prefix(40))
+        return "group-\(base)-\(String(UUID().uuidString.prefix(8)).lowercased())"
+    }
+
+    /// Writes the starter `.opencode/opencode.jsonc` a new workspace carries,
+    /// so a group's MCP servers and agents ride along in archives and a
+    /// restoring worker's OpenCode picks them up. Secrets stay out by
+    /// convention — the template points at `{env:NAME}` substitution.
+    private func installWorkspaceTemplate(in workspace: URL) {
+        let configDirectory = workspace.appendingPathComponent(".opencode", isDirectory: true)
+        let url = configDirectory.appendingPathComponent("opencode.jsonc")
+        guard !fileManager.fileExists(atPath: url.path) else { return }
+        let template = """
+        {
+          // WorkBench group workspace — OpenCode project configuration.
+          // Configure this group's MCP servers under mcp.servers; local
+          // stdio servers need their runtime binary (node/npx) installed.
+          // Reference secrets as {env:NAME} — never write credentials here,
+          // because archives of this group carry this file to other machines.
+          "$schema": "https://opencode.ai/config.json",
+          "mcp": {
+            "servers": {}
+          }
+        }
+        """
+        try? fileManager.createDirectory(at: configDirectory,
+                                         withIntermediateDirectories: true)
+        try? template.write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Trims a chosen folder path and treats blank input as "no base folder".
@@ -422,12 +485,22 @@ final class WorkUnitStore: ObservableObject {
 
     // MARK: - Archiving
 
-    /// The unit's managed folder (clone + worktree) relative to the reviews
-    /// folder, when it has one on disk — what an archive carries for it.
+    /// The unit's managed folder — a git unit's clone + worktree, or a
+    /// group's generated workspace — relative to the reviews folder, when
+    /// it has one on disk. What an archive carries for it.
     func managedRelativePath(of unit: WorkUnit) -> String? {
-        guard unit.hasWorktree else { return nil }
-        let directory = unit.worktreeURL.deletingLastPathComponent()
-        guard isManagedUnitDirectory(directory),
+        let directory: URL?
+        if unit.hasWorktree {
+            directory = unit.worktreeURL.deletingLastPathComponent()
+        } else if unit.kind == .group {
+            // Only the store's own generated folders ride with the group;
+            // a base folder the user chose keeps its place on this machine.
+            directory = unit.baseFolderURL
+        } else {
+            return nil
+        }
+        guard let directory,
+              isManagedUnitDirectory(directory),
               fileManager.fileExists(atPath: directory.path) else { return nil }
         return String(directory.standardizedFileURL.path
             .dropFirst(reviewsDirectory.standardizedFileURL.path.count + 1))
@@ -482,23 +555,25 @@ final class WorkUnitStore: ObservableObject {
     /// worktree's git keeps working after the move.
     func restoreArchived(_ archived: [ArchivedUnit], from payload: URL) throws {
         try checkRestorable(archived)
-        let moves = try archived.compactMap { entry -> (URL, URL)? in
+        let moves = try archived.compactMap { entry -> (ArchivedUnit, URL, URL)? in
             guard let path = entry.payloadPath else { return nil }
             let source = payload.appendingPathComponent(path, isDirectory: true)
             guard fileManager.fileExists(atPath: source.path) else {
                 throw ArchiveError.payloadIncomplete(path)
             }
-            return (source, reviewsDirectory.appendingPathComponent(path, isDirectory: true))
+            return (entry, source, reviewsDirectory.appendingPathComponent(path, isDirectory: true))
         }
-        for (source, target) in moves {
+        for (entry, source, target) in moves {
             try fileManager.createDirectory(at: target.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
             try fileManager.moveItem(at: source, to: target)
             // A worktree that lands somewhere new still names the absolute
             // gitdir it had; repair rewrites both sides of the link, and
-            // needs the worktree's new path to find it. Best-effort: the
-            // folder is back either way, and a restore to the same place
-            // leaves nothing to repair.
+            // needs the worktree's new path to find it. Group workspaces
+            // have no repo/ beside them, so only git-backed units repair.
+            // Best-effort: the folder is back either way, and a restore to
+            // the same place leaves nothing to repair.
+            guard entry.unit.hasWorktree else { continue }
             let worktree = target.appendingPathComponent("worktree", isDirectory: true)
             _ = try? git(["worktree", "repair", worktree.path],
                          target.appendingPathComponent("repo", isDirectory: true))
@@ -517,25 +592,32 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Deletes the review's record and its whole unit directory — clone and
-    /// worktree — from disk. This is the only path that removes a worktree.
-    /// The disk removal happens first and throws on failure with the record
-    /// and selection intact, so the failure stays visible in the review's
-    /// overview and the delete can be retried; the unit's terminals are the
-    /// caller's to close once the removal has succeeded. Groups nested
-    /// inside the deleted one move up to its parent, keeping their contents.
+    /// worktree, or a group's generated workspace — from disk. This is the
+    /// only path that removes a worktree. The disk removal happens first and
+    /// throws on failure with the record and selection intact, so the failure
+    /// stays visible in the review's overview and the delete can be retried;
+    /// the unit's terminals are the caller's to close once the removal has
+    /// succeeded. Groups nested inside the deleted one move up to its parent,
+    /// keeping their contents.
     func delete(_ id: WorkUnit.ID) throws {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let unit = units[index]
-        // Empty groups own no directory, so deleting one only removes the
-        // record; its files stay open and become top-level in the caller.
+        // Only ever remove directories the store manages, whatever the
+        // record happens to contain. A directory that is already gone
+        // still lets the record be deleted.
         if unit.hasWorktree {
-            // Only ever remove directories the store manages, whatever the
-            // record happens to contain. A directory that is already gone
-            // still lets the record be deleted.
             let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
             if isManagedUnitDirectory(unitDirectory),
                fileManager.fileExists(atPath: unitDirectory.path) {
                 try fileManager.removeItem(at: unitDirectory)
+            }
+        } else if unit.kind == .group, let workspace = unit.baseFolderURL {
+            // A group's generated workspace is app-owned like a worktree;
+            // a base folder the user chose does not match the generated
+            // shape and stays on disk.
+            if isManagedUnitDirectory(workspace),
+               fileManager.fileExists(atPath: workspace.path) {
+                try fileManager.removeItem(at: workspace)
             }
         }
         units.remove(at: index)
@@ -577,10 +659,14 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Whether `name` matches a generated unit directory: the PR shape
-    /// `<slug>-<number>-<uuid prefix>` (e.g. `owner-repo-12-1A2B3C4D`) or the
-    /// clone shape `clone-<repo>-<uuid prefix>`.
+    /// `<slug>-<number>-<uuid prefix>` (e.g. `owner-repo-12-1A2B3C4D`), the
+    /// clone shape `clone-<repo>-<uuid prefix>`, or the group workspace shape
+    /// `group-<slug>-<uuid prefix>`.
     nonisolated static func isGeneratedUnitDirectoryName(_ name: String) -> Bool {
         let parts = name.split(separator: "-")
+        if parts.count >= 3, parts[0] == "group" {
+            return isUUIDPrefix(parts[parts.count - 1])
+        }
         if parts.count >= 3, parts[0] == "clone" {
             return isUUIDPrefix(parts[parts.count - 1])
         }
