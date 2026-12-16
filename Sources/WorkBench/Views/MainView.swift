@@ -95,6 +95,16 @@ struct MainView: View {
             } message: { failure in
                 Text(failure)
             }
+            .alert("Container Not Available",
+                   isPresented: Binding(
+                    get: { workUnits.containerFallbackNote != nil },
+                    set: { if !$0 { workUnits.dismissContainerFallbackNote() } }
+                   ),
+                   presenting: workUnits.containerFallbackNote) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { note in
+                Text(note)
+            }
     }
 
     /// The unsaved-document close, revert and reload alerts.

@@ -109,6 +109,19 @@ struct ReviewOverviewView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: baseFolderPath)])
             }
         }
+        if let container = unit.container {
+            factRow("Container",
+                    value: "Terminals run in \(container.image)",
+                    help: "Configure the container") {
+                configureContainer()
+            }
+        } else {
+            factRow("Container",
+                    value: "Terminals run on this Mac",
+                    help: "Run this unit's terminals in a Podman container") {
+                configureContainer()
+            }
+        }
     }
 
     private func factRow(_ label: String,
@@ -253,6 +266,63 @@ struct ReviewOverviewView: View {
             return "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
         }
         return "The work unit will be removed. Its open files stay on disk."
+    }
+
+    /// Asks which OCI image the unit's terminals run in, or returns them to
+    /// local shells. The container itself is created lazily the first time a
+    /// terminal opens — nothing starts here.
+    private func configureContainer() {
+        let alert = NSAlert()
+        alert.messageText = "Container for “\(unit.title)”"
+        alert.informativeText = "Terminals in this unit run inside a Podman container, with the unit's folder mounted at /workspace. The container is created the first time a terminal opens."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Run Terminals Locally")
+        alert.addButton(withTitle: "Cancel")
+
+        let imageField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        imageField.placeholderString = "docker.io/library/ubuntu:24.04"
+        imageField.stringValue = unit.container?.image ?? ""
+        let shellField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        shellField.placeholderString = ContainerSpec(image: "").resolvedShell
+        shellField.stringValue = unit.container?.shell ?? ""
+
+        let stack = NSStackView(views: [
+            Self.labeledField("Image", field: imageField),
+            Self.labeledField("Shell in container", field: shellField)
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 320, height: 64)
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = imageField
+
+        let response = alert.runModal()
+        if response == .alertThirdButtonReturn { return }
+        if response == .alertSecondButtonReturn {
+            workUnits.setContainer(nil, for: unit.id)
+            return
+        }
+        let image = imageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !image.isEmpty else { return }
+        let shell = shellField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        workUnits.setContainer(ContainerSpec(image: image,
+                                             shell: shell.isEmpty ? nil : shell,
+                                             networkAccess: unit.container?.networkAccess,
+                                             hostFileAccess: unit.container?.hostFileAccess),
+                               for: unit.id)
+    }
+
+    /// A text field with its caption above it, for the container alert's
+    /// accessory view.
+    private static func labeledField(_ label: String, field: NSTextField) -> NSView {
+        let text = NSTextField(labelWithString: label)
+        text.font = .systemFont(ofSize: 11, weight: .regular)
+        text.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [text, field])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        return stack
     }
 
     private func openSourceInBrowser() {

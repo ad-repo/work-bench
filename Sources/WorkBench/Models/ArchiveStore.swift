@@ -100,7 +100,8 @@ extension GroupArchive {
                                                    isExpanded: unit.isExpanded,
                                                    createdAt: unit.createdAt,
                                                    parentID: unit.parentID,
-                                                   baseFolderPath: unit.baseFolderPath.map(moved)),
+                                                   baseFolderPath: unit.baseFolderPath.map(moved),
+                                                   container: unit.container),
                                     payloadPath: payloadPath)
             }
             // A group's workspace is its base folder, pinned to the old

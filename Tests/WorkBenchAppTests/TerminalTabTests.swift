@@ -70,7 +70,7 @@ struct TerminalTabTests {
             shellPath: "/nonexistent/shell-\(UUID().uuidString)")
         var captured: (@MainActor (String) -> Void)?
         let store = DocumentStore(
-            terminalSessionProvider: { _, onTitleChange in
+            terminalSessionProvider: { _, onTitleChange, _ in
                 captured = onTitleChange
                 return stub
             })

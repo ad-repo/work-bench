@@ -94,7 +94,7 @@ struct TerminalSessionTests {
         #expect(await waitUntil(timeout: .seconds(5)) { session.hasExited })
 
         #expect(session.hasExited)
-        #expect(session.failureReason == "The shell at \(script.path) exited with code 127 immediately after launch.")
+        #expect(session.failureReason == "The terminal program at \(script.path) exited with code 127 immediately after launch.")
         #expect(session.failureSuggestion != nil)
     }
 
@@ -118,7 +118,7 @@ struct TerminalSessionTests {
 
         session.processTerminated(source: session.view, exitCode: 126)
 
-        #expect(session.failureReason == "The shell at /usr/bin/false exited with code 126 immediately after launch.")
+        #expect(session.failureReason == "The terminal program at /usr/bin/false exited with code 126 immediately after launch.")
         #expect(session.failureSuggestion != nil)
     }
 
@@ -178,7 +178,7 @@ struct TerminalSessionTests {
     func managerReusesSessionAndKeepsFirstCallback() {
         // The factory builds real sessions against a bogus shell path, so
         // the manager's own reuse logic runs without spawning a process.
-        let manager = TerminalSessionManager(sessionFactory: { terminal, onTitleChange in
+        let manager = TerminalSessionManager(sessionFactory: { terminal, onTitleChange, _ in
             makeSession(terminal: terminal, onTitleChange: onTitleChange)
         })
         let terminal = makeTerminal()

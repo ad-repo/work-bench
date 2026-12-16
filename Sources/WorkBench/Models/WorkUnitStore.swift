@@ -28,6 +28,28 @@ enum ReviewError: LocalizedError, Equatable {
     }
 }
 
+/// Why a podman command failed — each case carries a plain-language reason.
+enum PodmanError: LocalizedError {
+    /// The podman binary is not installed.
+    case notInstalled
+    /// A podman command failed; the values are its exit status and combined
+    /// output.
+    case failed(exitStatus: Int, output: String)
+    /// The unit has no folder to mount into its container.
+    case noWorkspace
+
+    var errorDescription: String? {
+        switch self {
+        case .notInstalled:
+            "podman is not installed."
+        case .failed(let status, let output):
+            "podman exited with status \(status): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+        case .noWorkspace:
+            "the unit has no workspace folder to mount."
+        }
+    }
+}
+
 /// Owns the review work units: creating their git worktrees, tracking the
 /// selected unit, and persisting the unit records so
 /// reviews survive relaunches. Worktrees stay on disk until the user deletes
@@ -38,6 +60,12 @@ final class WorkUnitStore: ObservableObject {
     static let shared = WorkUnitStore()
 
     @Published private(set) var units: [WorkUnit] = []
+    /// Why a container-backed unit's terminal fell back to a local shell, if
+    /// it did: shown as an alert by the root view, once per unit per app
+    /// run, so a missing podman never silently changes where terminals run.
+    @Published private(set) var containerFallbackNote: String?
+    /// The units whose fallback note was already shown once this app run.
+    private var notedContainerFallbacks: Set<WorkUnit.ID> = []
     /// The work unit selected in the sidebar, if any. A selected unit shows
     /// its review overview in the detail column (a selected terminal still
     /// wins the column, exactly as it does over the selected document) and
@@ -59,7 +87,19 @@ final class WorkUnitStore: ObservableObject {
     /// without the network.
     typealias GitRunner = @Sendable ([String], URL?) throws -> String
 
+    /// Runs one podman command — the arguments after the podman binary —
+    /// returning its combined output. Injectable like the git seam so tests
+    /// can record commands without podman installed.
+    typealias PodmanRunner = @Sendable ([String]) throws -> String
+
+    /// Resolves the podman binary used as the terminal's executable.
+    /// Injectable so tests do not depend on whether this machine has
+    /// podman installed.
+    typealias PodmanPathResolver = @Sendable () -> String?
+
     private let git: GitRunner
+    private let podman: PodmanRunner
+    private let podmanBinaryPath: PodmanPathResolver
     /// The managed folder every review's worktree lives under.
     let reviewsDirectory: URL
     /// Where the unit records persist, next to the reviews folder.
@@ -76,12 +116,18 @@ final class WorkUnitStore: ObservableObject {
          git: @escaping GitRunner = { arguments, directory in
              try WorkUnitStore.runGit(arguments, in: directory)
          },
+         podman: @escaping PodmanRunner = { arguments in
+             try WorkUnitStore.runPodman(arguments)
+         },
+         podmanBinaryPath: @escaping PodmanPathResolver = { WorkUnitStore.locatePodman() },
          now: @escaping () -> Date = { Date() }) {
         self.reviewsDirectory = reviewsDirectory
         self.storageURL = reviewsDirectory
             .deletingLastPathComponent()
             .appendingPathComponent("reviews.json")
         self.git = git
+        self.podman = podman
+        self.podmanBinaryPath = podmanBinaryPath
         self.now = now
         let records = WorkUnitStore.load(from: storageURL)
         self.units = records.units
@@ -171,6 +217,17 @@ final class WorkUnitStore: ObservableObject {
         let normalized = Self.normalizedBaseFolder(path)
         guard units[index].baseFolderPath != normalized else { return }
         units[index].baseFolderPath = normalized
+        persist()
+    }
+
+    /// Sets how a unit's terminals run: inside a Podman container per the
+    /// spec, or — with nil — as local shells on the host again. Setting a
+    /// spec never starts anything: the container is created the first time a
+    /// terminal opens in the unit.
+    func setContainer(_ spec: ContainerSpec?, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        guard units[index].container != spec else { return }
+        units[index].container = spec
         persist()
     }
 
@@ -396,6 +453,118 @@ final class WorkUnitStore: ObservableObject {
         return output
     }
 
+    /// The podman binary the app runs, from the usual install locations.
+    /// Nil when podman is not installed, which makes container-backed units
+    /// fall back to local shells.
+    nonisolated static func locatePodman() -> String? {
+        for path in ["/opt/homebrew/bin/podman", "/usr/local/bin/podman", "/usr/bin/podman"] {
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
+    /// Runs one podman command, returning its combined output; a nonzero
+    /// exit becomes an error carrying that output.
+    nonisolated static func runPodman(_ arguments: [String]) throws -> String {
+        guard let executable = locatePodman() else {
+            throw PodmanError.notInstalled
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(data: data, encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0 else {
+            throw PodmanError.failed(exitStatus: Int(process.terminationStatus), output: output)
+        }
+        return output
+    }
+
+    // MARK: - Containers
+
+    /// The name of a unit's container, derived from its id so it is stable
+    /// across launches without being stored: `workbench-<uuid prefix>`.
+    nonisolated static func containerName(for id: WorkUnit.ID) -> String {
+        "workbench-" + String(id.uuidString.prefix(8)).lowercased()
+    }
+
+    /// Resolves how a terminal in a unit launches: `podman exec` into the
+    /// unit's container for a container-backed unit — creating the container
+    /// first, which is its lazy lifecycle moment — or nil for the local
+    /// login shell. When the container cannot be created (podman missing,
+    /// machine not started, image unavailable) the terminal falls back to a
+    /// local shell in the unit's folder and the reason is published once per
+    /// unit as `containerFallbackNote`.
+    func terminalLaunch(forWorkUnitID id: WorkUnit.ID) -> TerminalLaunch? {
+        guard let unit = unit(id), let spec = unit.container else { return nil }
+        guard let podmanBinary = podmanBinaryPath() else {
+            noteContainerFallback(for: unit,
+                                  reason: "podman is not installed, so “\(unit.title)”'s terminal runs as a local shell in its folder. Install podman (brew install podman) and run `podman machine start` to use its container.")
+            return nil
+        }
+        let name = Self.containerName(for: id)
+        do {
+            if (try? podman(["container", "exists", name])) != nil {
+                // A stopped container (the machine was rebooted, say) starts
+                // again rather than failing the exec.
+                _ = try podman(["start", name])
+            } else {
+                try createContainer(named: name, spec: spec, unit: unit)
+            }
+        } catch {
+            noteContainerFallback(for: unit,
+                                  reason: "The container for “\(unit.title)” could not be started (\(String(describing: error))), so its terminal runs as a local shell in its folder. Check that `podman machine start` has run.")
+            return nil
+        }
+        return TerminalLaunch(
+            executable: podmanBinary,
+            arguments: ["exec", "-it", "-w", "/workspace", name, spec.resolvedShell],
+            failureSuggestion: "Check that podman is installed and its machine is running: `podman machine start`.")
+    }
+
+    /// Runs the unit's container detached: the workspace (or worktree) is
+    /// bind-mounted at `/workspace` with the spec's access mode, and the
+    /// spec's network restriction is the container's alone — the app's own
+    /// browser and panes keep full network and host access.
+    private func createContainer(named name: String, spec: ContainerSpec, unit: WorkUnit) throws {
+        let root = unit.kind == .group ? ensureWorkspace(for: unit.id) : unit.browsingRootURL
+        guard let root else {
+            throw PodmanError.noWorkspace
+        }
+        var arguments = ["run", "-d", "--name", name]
+        if spec.mountMode != "none" {
+            arguments += ["-v", "\(root.path):/workspace:\(spec.mountMode)"]
+        }
+        if !spec.allowsNetwork {
+            arguments += ["--network", "none"]
+        }
+        arguments += [spec.image, "sleep", "infinity"]
+        _ = try podman(arguments)
+    }
+
+    /// Records why a container-backed unit's terminal fell back to a local
+    /// shell, once per unit per app run; the root view shows it as an alert.
+    private func noteContainerFallback(for unit: WorkUnit, reason: String) {
+        guard !notedContainerFallbacks.contains(unit.id) else { return }
+        notedContainerFallbacks.insert(unit.id)
+        containerFallbackNote = reason
+    }
+
+    func dismissContainerFallbackNote() { containerFallbackNote = nil }
+
+    /// Removes a unit's container, best-effort: no podman, no container or a
+    /// failed removal never blocks deleting or archiving the unit — the
+    /// workspace and records are what matter.
+    private func removeContainer(for unit: WorkUnit) {
+        guard unit.container != nil else { return }
+        _ = try? podman(["rm", "-f", Self.containerName(for: unit.id)])
+    }
+
     // MARK: - Selection
 
     var selectedWorkUnit: WorkUnit? {
@@ -512,6 +681,9 @@ final class WorkUnitStore: ObservableObject {
     func removeArchived(_ ids: Set<WorkUnit.ID>) throws {
         var leftBehind: [String] = []
         for unit in units where ids.contains(unit.id) {
+            // The container goes with the unit, best-effort — a missing
+            // podman never blocks archiving.
+            removeContainer(for: unit)
             guard let path = managedRelativePath(of: unit) else { continue }
             let directory = reviewsDirectory.appendingPathComponent(path, isDirectory: true)
             do {
@@ -620,6 +792,9 @@ final class WorkUnitStore: ObservableObject {
                 try fileManager.removeItem(at: workspace)
             }
         }
+        // The unit's container goes with it, best-effort: a missing podman
+        // or a failed removal never blocks deleting the record.
+        removeContainer(for: unit)
         units.remove(at: index)
         // Groups nested inside the deleted one move up a level instead of
         // falling out of the tree.

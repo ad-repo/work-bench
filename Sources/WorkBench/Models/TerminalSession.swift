@@ -3,6 +3,19 @@ import Combine
 import SwiftUI
 import SwiftTerm
 
+/// How one terminal tab launches its process. The default is the user's
+/// login shell in the tab's working directory; a container-backed unit
+/// launches `podman exec` into its container instead.
+struct TerminalLaunch: Equatable {
+    /// The executable the terminal runs.
+    var executable: String
+    /// The arguments passed to the executable.
+    var arguments: [String]
+    /// The next step shown in the launch-failure overlay when the executable
+    /// cannot run.
+    var failureSuggestion: String?
+}
+
 /// The running terminal for one terminal tab: its `LocalProcessTerminalView`
 /// plus the state the pane header needs. Sessions outlive the SwiftUI view,
 /// so switching tabs and coming back preserves scrollback and the running
@@ -36,6 +49,9 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     /// launch-failure path without mutating the process environment;
     /// `nil` runs the user's default shell from the SHELL variable.
     private let shellPath: String
+    /// A caller-provided launch configuration — a container-backed unit's
+    /// `podman exec` — replacing the local login shell. Nil runs `shellPath`.
+    private let launch: TerminalLaunch?
     /// The clock that timestamps each launch, so an exec-failure exit
     /// (reaped near-instantly) can be told apart from a healthy shell the
     /// user deliberately left via `exit 126`/`exit 127`. Injectable so
@@ -48,11 +64,13 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     init(terminal: TerminalTab,
          onTitleChange: (@MainActor (String) -> Void)? = nil,
          shellPath: String? = nil,
+         launch: TerminalLaunch? = nil,
          now: @escaping () -> Date = { Date() }) {
         self.workingDirectory = terminal.workingDirectory
         self.title = terminal.title
         self.onTitleChange = onTitleChange
         self.shellPath = shellPath ?? ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        self.launch = launch
         self.now = now
         self.view = LocalProcessTerminalView(frame: .zero)
         super.init()
@@ -62,33 +80,36 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
         startProcess()
     }
 
-    /// Starts (or restarts) the session's shell.
+    /// Starts (or restarts) the session's process — the launch
+    /// configuration's executable when one was given, the local login shell
+    /// otherwise.
     private func startProcess() {
         var environment = ProcessInfo.processInfo.environment
         environment["TERM"] = "xterm-256color"
         environment["TERM_PROGRAM"] = "MarkdownViewer"
         let env = environment.map { "\($0.key)=\($0.value)" }.sorted()
-        let shell = Self.launchConfiguration(for: shellPath)
+        let configuration = launchConfiguration
+        let executable = configuration.executable
         // SwiftTerm reports a failed exec — e.g. a missing shell — as an
         // ordinary termination with exit code 127, not as a launch failure,
-        // so the executable is validated up front: an unstartable shell must
+        // so the executable is validated up front: an unstartable program must
         // reach the launch-failure overlay, not the normal-exit one. The
         // POSIX x bit only means search permission on a directory, so a
         // directory path is rejected here too — it would otherwise fail at
         // exec with the same conflation.
         var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: shell.path, isDirectory: &isDirectory)
+        let exists = FileManager.default.fileExists(atPath: executable, isDirectory: &isDirectory)
         guard exists, !isDirectory.boolValue,
-              FileManager.default.isExecutableFile(atPath: shell.path) else {
-            failLaunch(reason: "The shell at \(shell.path) could not be found or run.",
-                       suggestion: Self.shellSuggestion)
+              FileManager.default.isExecutableFile(atPath: executable) else {
+            failLaunch(reason: "The terminal program at \(executable) could not be found or run.",
+                       suggestion: configuration.failureSuggestion)
             return
         }
         launchedAt = now()
-        view.startProcess(executable: shell.path,
-                          args: shell.arguments,
+        view.startProcess(executable: executable,
+                          args: configuration.arguments,
                           environment: env,
-                          execName: shell.path,
+                          execName: executable,
                           currentDirectory: workingDirectory.path)
     }
 
@@ -130,9 +151,13 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
             // The reason is worded as an immediate exit rather than a
             // broken executable: a login shell whose startup files abort
             // with one of these codes inside the window lands here too.
-            let shell = Self.launchConfiguration(for: shellPath)
-            failLaunch(reason: "The shell at \(shell.path) exited with code \(code) immediately after launch.",
-                       suggestion: Self.execFailureSuggestion)
+            let executable = launchConfiguration.executable
+            // A container launch names its own next step (podman setup); a
+            // local shell that passed validation but failed exec needs the
+            // damaged-binary explanation instead.
+            let suggestion = launch?.failureSuggestion ?? Self.execFailureSuggestion
+            failLaunch(reason: "The terminal program at \(executable) exited with code \(code) immediately after launch.",
+                       suggestion: suggestion)
             return
         }
         hasExited = true
@@ -201,11 +226,17 @@ final class TerminalSession: NSObject, ObservableObject, LocalProcessTerminalVie
     /// this quickly.
     private static let execFailureWindow: TimeInterval = 2
 
-    /// Runs the configured shell as a login shell — so the user's PATH
-    /// (Homebrew, etc.) is available to a GUI app — inside the tab's working
-    /// directory.
-    private static func launchConfiguration(for shellPath: String) -> (path: String, arguments: [String]) {
-        (shellPath, ["-l"])
+    /// The process this session runs: the caller's launch configuration when
+    /// one was given, otherwise the configured shell as a login shell — so
+    /// the user's PATH (Homebrew, etc.) is available to a GUI app — with the
+    /// matching launch-failure suggestion.
+    private var launchConfiguration: (executable: String,
+                                      arguments: [String],
+                                      failureSuggestion: String?) {
+        if let launch {
+            return (launch.executable, launch.arguments, launch.failureSuggestion)
+        }
+        return (shellPath, ["-l"], Self.shellSuggestion)
     }
 
     /// A plain-language rendering of a launch failure.
@@ -247,14 +278,15 @@ final class TerminalSessionManager {
     /// Creates a tab's session. Injectable through the initializer
     /// (mirroring `DocumentStore`'s seams) so tests can exercise the reuse
     /// logic with bogus-shell sessions instead of spawning real processes.
-    typealias SessionFactory = @MainActor (TerminalTab, (@MainActor (String) -> Void)?) -> TerminalSession
+    /// The launch configuration mirrors `TerminalSession`'s own parameter.
+    typealias SessionFactory = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, TerminalLaunch?) -> TerminalSession
 
     private var sessions: [TerminalTab.ID: TerminalSession] = [:]
     private let sessionFactory: SessionFactory
 
     /// Creates a manager, defaulting to real terminal sessions.
-    init(sessionFactory: @escaping SessionFactory = { terminal, onTitleChange in
-        TerminalSession(terminal: terminal, onTitleChange: onTitleChange)
+    init(sessionFactory: @escaping SessionFactory = { terminal, onTitleChange, launch in
+        TerminalSession(terminal: terminal, onTitleChange: onTitleChange, launch: launch)
     }) {
         self.sessionFactory = sessionFactory
     }
@@ -263,9 +295,10 @@ final class TerminalSessionManager {
     /// first request. `onTitleChange` receives title updates from the running
     /// program and is only stored when a session is created.
     func session(_ terminal: TerminalTab,
-                 onTitleChange: (@MainActor (String) -> Void)? = nil) -> TerminalSession {
+                 onTitleChange: (@MainActor (String) -> Void)? = nil,
+                 launch: TerminalLaunch? = nil) -> TerminalSession {
         if let existing = sessions[terminal.id] { return existing }
-        let session = sessionFactory(terminal, onTitleChange)
+        let session = sessionFactory(terminal, onTitleChange, launch)
         sessions[terminal.id] = session
         return session
     }

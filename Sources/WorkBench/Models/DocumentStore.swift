@@ -9,7 +9,10 @@ import UniformTypeIdentifiers
 @MainActor
 final class DocumentStore: ObservableObject {
 
-    static let shared = DocumentStore(sessionDefaults: .standard)
+    static let shared = DocumentStore(terminalLaunchResolver: { workUnitID in
+                                          WorkUnitStore.shared.terminalLaunch(forWorkUnitID: workUnitID)
+                                      },
+                                      sessionDefaults: .standard)
 
     @Published private(set) var documents: [OpenDocument] = [] {
         didSet { persistSessionIfConfigured() }
@@ -87,11 +90,18 @@ final class DocumentStore: ObservableObject {
     /// manager) so tests can exercise them without spawning real processes.
     typealias LivenessProbe = @MainActor (TerminalTab.ID) -> Bool
     typealias SessionRemover = @MainActor (TerminalTab.ID) -> Void
-    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?) -> TerminalSession
+    /// Receives how the tab launches — a container-backed unit's
+    /// `podman exec` — resolved at session-creation time.
+    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, TerminalLaunch?) -> TerminalSession
     /// The external link opener — the seam link routing uses so tests can
     /// record non-web links (mailto:, etc.) instead of launching system
     /// handlers.
     typealias ExternalLinkOpener = @MainActor (URL) -> Void
+    /// Resolves how a terminal tab in a container-backed unit launches —
+    /// `podman exec` into the unit's container, which this creates first.
+    /// The app wires it to the owning work-unit store; tests inject their
+    /// own or keep the local-shell default.
+    typealias TerminalLaunchResolver = @MainActor (WorkUnit.ID) -> TerminalLaunch?
     /// The browser session factory, injected so tests can create sessions
     /// without loading real pages.
     typealias BrowserSessionFactory = @MainActor (BrowserTab, (@MainActor (String) -> Void)?) -> BrowserSession
@@ -99,6 +109,9 @@ final class DocumentStore: ObservableObject {
     private let hasLiveTerminalProcess: LivenessProbe
     private let removeTerminalSession: SessionRemover
     private let terminalSessionProvider: SessionProvider
+    /// How a terminal tab in a container-backed unit launches; the app wires
+    /// this to the owning work-unit store, tests keep the local default.
+    private let terminalLaunchResolver: TerminalLaunchResolver
     /// Where links the in-app browser cannot show go (mirroring the web
     /// view's old behavior of handing them to the system).
     private let openExternalURL: ExternalLinkOpener
@@ -128,7 +141,8 @@ final class DocumentStore: ObservableObject {
     /// initializers.
     init(hasLiveTerminalProcess: @escaping LivenessProbe = { TerminalSessionManager.shared.hasLiveProcess($0) },
          removeTerminalSession: @escaping SessionRemover = { TerminalSessionManager.shared.removeSession($0) },
-         terminalSessionProvider: @escaping SessionProvider = { TerminalSessionManager.shared.session($0, onTitleChange: $1) },
+         terminalSessionProvider: @escaping SessionProvider = { TerminalSessionManager.shared.session($0, onTitleChange: $1, launch: $2) },
+         terminalLaunchResolver: TerminalLaunchResolver? = nil,
          openExternalURL: @escaping ExternalLinkOpener = { NSWorkspace.shared.open($0) },
          browserSessionFactory: BrowserSessionFactory? = nil,
          sessionDefaults: UserDefaults? = nil,
@@ -136,6 +150,7 @@ final class DocumentStore: ObservableObject {
         self.hasLiveTerminalProcess = hasLiveTerminalProcess
         self.removeTerminalSession = removeTerminalSession
         self.terminalSessionProvider = terminalSessionProvider
+        self.terminalLaunchResolver = terminalLaunchResolver ?? { _ in nil }
         self.openExternalURL = openExternalURL
         // The default factory is materialized here rather than as a
         // parameter default so it can forward the store's external-opener
@@ -300,9 +315,19 @@ final class DocumentStore: ObservableObject {
     /// back into the tab list. Returns nil for an id that is not an open tab.
     func session(_ id: TerminalTab.ID) -> TerminalSession? {
         guard let terminal = terminals.first(where: { $0.id == id }) else { return nil }
-        return terminalSessionProvider(terminal) { [weak self] title in
-            self?.updateTerminalTitle(id, title: title)
-        }
+        return terminalSessionProvider(terminal,
+                                       { [weak self] title in
+                                           self?.updateTerminalTitle(id, title: title)
+                                       },
+                                       resolveLaunch(for: terminal))
+    }
+
+    /// How the tab's session launches: `podman exec` when its unit runs in a
+    /// container (creating that container first), the local login shell
+    /// otherwise.
+    private func resolveLaunch(for terminal: TerminalTab) -> TerminalLaunch? {
+        guard let workUnitID = terminal.workUnitID else { return nil }
+        return terminalLaunchResolver(workUnitID)
     }
 
     /// Selects a terminal tab to show in the terminal pane, taking the

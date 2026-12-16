@@ -69,6 +69,36 @@ struct PullRequest: Equatable {
     }
 }
 
+/// How a unit's terminals run inside a Podman container: the base image,
+/// the shell inside it, and the container's own restrictions. Every field
+/// but the image is optional with a default, so records saved with fewer
+/// fields decode unchanged. The restrictions are independent toggles that
+/// govern container processes only — the app's browser, file panes and chat
+/// keep working on the host exactly as before.
+struct ContainerSpec: Codable, Equatable {
+    /// The OCI image the container runs, e.g. "docker.io/library/ubuntu:24.04".
+    var image: String
+    /// The shell executed inside the container. Nil means `/bin/bash`.
+    var shell: String?
+    /// Whether container processes may reach the network. Nil means they may.
+    var networkAccess: Bool?
+    /// What container processes may do to the mounted workspace — "rw", "ro"
+    /// or "none". Nil means "rw", the mode where the app's host-side panes
+    /// and the container see the same bytes.
+    var hostFileAccess: String?
+
+    /// The shell `podman exec` runs inside the container.
+    var resolvedShell: String { shell ?? "/bin/bash" }
+
+    /// Whether the container gets network access.
+    var allowsNetwork: Bool { networkAccess ?? true }
+
+    /// The mount mode, coerced to a podman-accepted value.
+    var mountMode: String {
+        ["rw", "ro", "none"].contains(hostFileAccess ?? "") ? hostFileAccess! : "rw"
+    }
+}
+
 /// One nested group: either a git-backed review with a worktree, or an empty
 /// grouping that only organizes open files. Both kinds own their sidebar
 /// children and can carry labels.
@@ -108,6 +138,10 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// missing in records saved before this state existed, which start
     /// collapsed.
     var isExpanded: Bool
+    /// How the unit's terminals run inside a Podman container, or nil to run
+    /// local shells on the host. Missing in records saved before containers
+    /// existed, which stay local.
+    var container: ContainerSpec?
     /// When the group was created.
     let createdAt: Date
 
@@ -122,7 +156,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          isExpanded: Bool = false,
          createdAt: Date = Date(),
          parentID: WorkUnit.ID? = nil,
-         baseFolderPath: String? = nil) {
+         baseFolderPath: String? = nil,
+         container: ContainerSpec? = nil) {
         self.id = id
         self.sourceURL = sourceURL
         self.kind = kind
@@ -135,6 +170,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.createdAt = createdAt
         self.parentID = parentID
         self.baseFolderPath = baseFolderPath
+        self.container = container
     }
 
     /// Creates an empty grouping with no repository, worktree or panes.
@@ -146,7 +182,8 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          createdAt: Date = Date(),
          parentID: WorkUnit.ID? = nil,
          issueReference: String? = nil,
-         baseFolderPath: String? = nil) {
+         baseFolderPath: String? = nil,
+         container: ContainerSpec? = nil) {
         self.init(id: id,
                   sourceURL: Self.emptySourceURL,
                   kind: .group,
@@ -158,25 +195,27 @@ struct WorkUnit: Identifiable, Codable, Equatable {
                   isExpanded: isExpanded,
                   createdAt: createdAt,
                   parentID: parentID,
-                  baseFolderPath: baseFolderPath)
+                  baseFolderPath: baseFolderPath,
+                  container: container)
     }
 
     /// Reads records saved before clone and empty groups existed: they are all
     /// pull requests, so a missing kind means `.pullRequest`.
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        sourceURL = try container.decodeIfPresent(URL.self, forKey: .sourceURL) ?? Self.emptySourceURL
-        kind = try container.decodeIfPresent(WorkKind.self, forKey: .kind) ?? .pullRequest
-        issueReference = try container.decodeIfPresent(String.self, forKey: .issueReference)
-        title = try container.decode(String.self, forKey: .title)
-        worktreePath = try container.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
-        labelIDs = try container.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
-        colorHex = try container.decodeIfPresent(String.self, forKey: .colorHex)
-        isExpanded = try container.decodeIfPresent(Bool.self, forKey: .isExpanded) ?? false
-        parentID = try container.decodeIfPresent(UUID.self, forKey: .parentID)
-        baseFolderPath = try container.decodeIfPresent(String.self, forKey: .baseFolderPath)
-        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        sourceURL = try values.decodeIfPresent(URL.self, forKey: .sourceURL) ?? Self.emptySourceURL
+        kind = try values.decodeIfPresent(WorkKind.self, forKey: .kind) ?? .pullRequest
+        issueReference = try values.decodeIfPresent(String.self, forKey: .issueReference)
+        title = try values.decode(String.self, forKey: .title)
+        worktreePath = try values.decodeIfPresent(String.self, forKey: .worktreePath) ?? ""
+        labelIDs = try values.decodeIfPresent([UUID].self, forKey: .labelIDs) ?? []
+        colorHex = try values.decodeIfPresent(String.self, forKey: .colorHex)
+        isExpanded = try values.decodeIfPresent(Bool.self, forKey: .isExpanded) ?? false
+        parentID = try values.decodeIfPresent(UUID.self, forKey: .parentID)
+        baseFolderPath = try values.decodeIfPresent(String.self, forKey: .baseFolderPath)
+        container = try values.decodeIfPresent(ContainerSpec.self, forKey: .container)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -191,6 +230,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case isExpanded
         case parentID
         case baseFolderPath
+        case container
         case createdAt
     }
 

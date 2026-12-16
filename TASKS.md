@@ -1096,3 +1096,56 @@ a group row copies the file into that group's workspace as a fresh tab.
       row highlights on hover and the drop lands (not run: needs a live
       window — the UTI widening is verified at the store level only)
 
+# Container-backed terminals
+
+A unit can run its terminals inside a Podman container while everything
+else — browser panes, file browsers, Markdown editing, chat — stays
+host-side exactly as before. `WorkUnit` gains an optional `ContainerSpec`
+(image, shell, network and host-file restrictions); the container is
+created lazily the first time a terminal opens in the unit, and removed
+with the unit.
+
+- [x] `ContainerSpec` on `WorkUnit`, backward-compatible: records and
+      archives without it decode as local; every field but the image has
+      a default, and relocation carries the spec through unchanged
+- [x] `WorkUnitStore` gains a `PodmanRunner` seam (mirrors `GitRunner`)
+      plus an injectable podman-path resolver; container name derives
+      from the unit id (`workbench-<uuid8>`), never stored
+- [x] Lazy lifecycle: `terminalLaunch(forWorkUnitID:)` creates the
+      container on first terminal open —
+      `podman run -d --name … [-v <workspace>:/workspace:rw|ro] [--network none] <image> sleep infinity` —
+      starts it when it already exists, and returns the
+      `podman exec -it -w /workspace <name> <shell>` launch
+- [x] `TerminalSession`'s launch seam generalizes to a
+      `TerminalLaunch` (executable + arguments + failure suggestion);
+      pre-launch validation checks the podman binary, and podman exec
+      failures land in the existing 126/127 launch-failure overlay with
+      a podman-specific next step
+- [x] `DocumentStore` gains an injectable `TerminalLaunchResolver`;
+      `DocumentStore.shared` wires it to `WorkUnitStore.shared`, so the
+      launch is derived at session time (a restored terminal tab needs
+      nothing persisted)
+- [x] Graceful fallback: podman missing or the container failing to
+      start → the terminal runs as a local shell in the unit's folder
+      and `containerFallbackNote` (an alert in the root view) says why,
+      once per unit per app run
+- [x] Container removed with the unit on delete and archive,
+      best-effort — a missing podman never blocks either
+- [x] Group overview gains a Container row (no new windows): image +
+      shell fields, "Run Terminals Locally" to clear; git units mount
+      their worktree the same way groups mount workspaces
+- [x] Tests (`ContainerTerminalTests.swift`): spec decoding across
+      record generations, launch resolution and podman command sequence
+      with a recording fake, restriction flags shaping the run,
+      fallback notes, delete removing the container, session validation
+      of the podman binary, and the store's launch resolver wiring
+- [x] `swift build` / `swift test` — 391 tests pass (300 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: configure an image on a group, open a terminal, confirm it
+      lands in the container (`uname -a` shows Linux); quit podman's
+      machine and confirm the fallback note + local shell (not run:
+      needs podman and a live app)
+- [ ] Known trade-off: container creation happens synchronously at
+      session creation, so a first-open image pull can beachball the UI
+      briefly; later opens are instant because the container exists
+
