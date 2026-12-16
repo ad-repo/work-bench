@@ -37,7 +37,7 @@ struct MainView: View {
         // theme's lightness so they harmonize with the painted chrome.
         .preferredColorScheme(options.currentTheme.map { $0.isDark ? .dark : .light })
         .animation(.easeInOut(duration: 0.2), value: options.themeIndex)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .onDrop(of: [.fileURL, .url], isTargeted: nil) { providers in
             store.handleDrop(providers: providers)
         }
         .onOpenURL { url in
@@ -84,6 +84,16 @@ struct MainView: View {
                 Button("OK", role: .cancel) {}
             } message: { failure in
                 Text("\(failure.fileName): \(failure.message)")
+            }
+            .alert("Could Not Copy",
+                   isPresented: Binding(
+                    get: { store.copyFailure != nil },
+                    set: { if !$0 { store.dismissCopyFailure() } }
+                   ),
+                   presenting: store.copyFailure) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { failure in
+                Text(failure)
             }
     }
 

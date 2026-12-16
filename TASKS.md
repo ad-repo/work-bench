@@ -1058,3 +1058,41 @@ place (including its `.opencode/opencode.jsonc` starter) to another machine.
       machine and restore on another (not run: needs a live app and a second
       reviews folder)
 
+# Copy files between groups
+
+Dragging an open document onto a group row did nothing: sidebar rows drag
+their URL as `public.url`, but the group rows (and the window-level
+fallback) only accepted `public.file-url`, so the drag never targeted
+anything. Every drop site now accepts both types, and Option-dragging onto
+a group row copies the file into that group's workspace as a fresh tab.
+
+- [x] Drop-typing fix: group rows and the window-level handler declare
+      `[.fileURL, .url]`; `moveDroppedFiles` and `handleDrop` accept
+      `public.url` providers and skip non-file URLs. Plain drag keeps
+      today's move-into-the-group behavior
+- [x] `DocumentStore.copyDocument(at:to:workUnits:)` copies into a group's
+      workspace or a git unit's worktree, resolving collisions with the
+      app's naming pattern (`notes.md` → `notes 2.md`; `Makefile` →
+      `Makefile 2`), then opens the copy nested under the target — a new
+      identity with its own path and Discuss conversation
+- [x] Modifier scheme (per plan recommendation, macOS convention):
+      Option-drag = copy, plain drag = move. Decided during implementation;
+      flipping the default would only touch the group row's drop handler
+- [x] Unsaved-edits guard blocks the copy with a plain-language message
+      (`copyFailure` + alert in the root view) instead of copying stale
+      disk content; a file already in the destination is not copied onto
+      itself
+- [x] File-browser rows are now `.draggable(entry.url)`, so a selection
+      dragged onto a group row reuses the same drop path
+- [x] Tests (`CopyToGroupTests.swift`): copy lands nested with the original
+      untouched, collision naming with and without extensions, same-folder
+      no-op, dirty block, workspace ↔ worktree both ways, and
+      `public.url`-only providers (the sidebar drag shape) reaching move,
+      copy and window-level open
+- [x] `swift build` / `swift test` — 383 tests pass (292 app / 32 suites,
+      62 kit, 29 chat)
+- [ ] Manual: drag an open document onto a group row (plain and with
+      Option), from Finder, and out of a file browser; confirm the group
+      row highlights on hover and the drop lands (not run: needs a live
+      window — the UTI widening is verified at the store level only)
+

@@ -656,8 +656,17 @@ struct TabSidebarView: View {
         .contextMenu {
             sidebarContextMenu(for: .workUnit(unit))
         }
-        .onDrop(of: [.fileURL], isTargeted: dropTarget) { providers in
-            store.moveDroppedFiles(providers, to: unit.id)
+        // Sidebar rows drag their file URL as `public.url` while Finder drags
+        // carry `public.file-url`, so both types are declared: without the
+        // second, a sidebar drag never targeted the row and fell through to
+        // the window-level open handler, reading as "nothing happened".
+        .onDrop(of: [.fileURL, .url], isTargeted: dropTarget) { providers in
+            // Option-drag copies the file into the group's workspace; a
+            // plain drag keeps today's move-into-the-group behavior.
+            if NSEvent.modifierFlags.contains(.option) {
+                return store.copyDroppedFiles(providers, into: unit.id, workUnits: workUnits)
+            }
+            return store.moveDroppedFiles(providers, to: unit.id)
         })
     }
 

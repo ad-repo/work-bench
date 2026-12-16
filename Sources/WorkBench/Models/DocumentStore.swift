@@ -77,6 +77,10 @@ final class DocumentStore: ObservableObject {
     @Published private(set) var previousView: SavedView?
     /// The most recent save error, shown as an alert by the root view.
     @Published private(set) var saveFailure: DocumentSaveFailure?
+    /// A failed copy's plain-language reason, shown as an alert by the root
+    /// view — an unsaved source document, or a destination that would not
+    /// take the file.
+    @Published private(set) var copyFailure: String?
 
     /// The terminal session seams — liveness probe, teardown, and creation —
     /// injected through the initializer (defaulting to the shared session
@@ -855,13 +859,16 @@ final class DocumentStore: ObservableObject {
     /// contained usable file URLs.
     @discardableResult
     func moveDroppedFiles(_ providers: [NSItemProvider], to workUnitID: WorkUnit.ID?) -> Bool {
+        // Sidebar rows drag their file URL as `public.url`, Finder as
+        // `public.file-url`; accept both and keep only real files.
         let fileProviders = providers.filter {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
         }
         guard !fileProviders.isEmpty else { return false }
         for provider in fileProviders {
             provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
-                guard let url = object as? URL else { return }
+                guard let url = object as? URL, url.isFileURL else { return }
                 Task { @MainActor in
                     guard let self else { return }
                     let standardized = url.standardizedFileURL
@@ -874,6 +881,93 @@ final class DocumentStore: ObservableObject {
             }
         }
         return true
+    }
+
+    /// Copies files dropped onto a group's row with the Option key held into
+    /// that group's folder and opens the copies nested under it — the
+    /// copy-between-groups gesture. Plain drops keep moving (see
+    /// `moveDroppedFiles`); this is the Option-drag counterpart.
+    func copyDroppedFiles(_ providers: [NSItemProvider],
+                          into workUnitID: WorkUnit.ID,
+                          workUnits: WorkUnitStore) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+        for provider in fileProviders {
+            provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
+                guard let url = object as? URL, url.isFileURL else { return }
+                Task { @MainActor in
+                    self?.copyDocument(at: url.standardizedFileURL,
+                                       to: workUnitID,
+                                       workUnits: workUnits)
+                }
+            }
+        }
+        return true
+    }
+
+    /// Copies a document's file into a unit's folder — a group's workspace or
+    /// a git unit's worktree — under a collision-free name, and opens the
+    /// copy as a new tab nested under the unit. The original file and tab are
+    /// untouched, and the copy is a fresh identity: its own path, so its own
+    /// Discuss conversation. An open document with unsaved edits blocks the
+    /// copy — what is on disk is stale, so the user is told instead.
+    func copyDocument(at url: URL,
+                      to workUnitID: WorkUnit.ID,
+                      workUnits: WorkUnitStore) {
+        guard let target = workUnits.unit(workUnitID) else { return }
+        if let document = documents.first(where: { $0.url.standardizedFileURL == url.standardizedFileURL }),
+           document.isDirty {
+            copyFailure = "\(document.fileName) has unsaved edits. Save it before copying, or the copy would be stale."
+            return
+        }
+        let root: URL?
+        if target.kind == .group {
+            root = workUnits.ensureWorkspace(for: workUnitID)
+        } else {
+            root = target.browsingRootURL
+        }
+        guard let root else {
+            copyFailure = "\(target.title) has no folder to copy into."
+            return
+        }
+        // A file already sitting in the destination is not copied onto itself.
+        guard url.deletingLastPathComponent().standardizedFileURL != root.standardizedFileURL else {
+            return
+        }
+        let destination = Self.availableCopyURL(for: url, in: root)
+        do {
+            try FileManager.default.copyItem(at: url, to: destination)
+        } catch {
+            copyFailure = "The file could not be copied into \(root.path): "
+                + error.localizedDescription
+            return
+        }
+        // Files that are not text (a picture, say) still land in the
+        // workspace; opening them as documents simply does nothing.
+        open(url: destination, workUnitID: workUnitID)
+    }
+
+    /// The first free copy destination for `source` in `directory`, following
+    /// the app's naming pattern: `notes.md`, `notes 2.md`, `notes 3.md` —
+    /// and `Makefile`, `Makefile 2` for files with no extension.
+    private static func availableCopyURL(for source: URL, in directory: URL) -> URL {
+        let base = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        func candidate(_ label: String) -> URL {
+            ext.isEmpty
+                ? directory.appendingPathComponent(label)
+                : directory.appendingPathComponent("\(label).\(ext)")
+        }
+        var url = candidate(base)
+        var index = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = candidate("\(base) \(index)")
+            index += 1
+        }
+        return url
     }
 
     private func moveOpenDocument(at url: URL, to workUnitID: WorkUnit.ID?) {
@@ -993,6 +1087,8 @@ final class DocumentStore: ObservableObject {
     }
 
     func dismissSaveFailure() { saveFailure = nil }
+
+    func dismissCopyFailure() { copyFailure = nil }
 
     /// Discards unsaved edits in memory, returning the document to the text
     /// last read from or written to disk.
@@ -1714,8 +1810,13 @@ final class DocumentStore: ObservableObject {
         let lock = NSLock()
         var urls: [URL] = []
 
-        let type = UTType.fileURL.identifier
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(type) {
+        // Sidebar rows drag their file URL as `public.url`, Finder as
+        // `public.file-url`; accept both and keep only real files.
+        let types = [UTType.fileURL.identifier, UTType.url.identifier]
+        for provider in providers {
+            guard let type = types.first(where: {
+                provider.hasItemConformingToTypeIdentifier($0)
+            }) else { continue }
             group.enter()
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
                 defer { group.leave() }
@@ -1725,7 +1826,7 @@ final class DocumentStore: ObservableObject {
                 } else if let value = item as? URL {
                     url = value
                 }
-                guard let resolved = url else { return }
+                guard let resolved = url, resolved.isFileURL else { return }
                 lock.lock()
                 urls.append(resolved)
                 lock.unlock()
