@@ -771,14 +771,13 @@ struct TabSidebarView: View {
     }
 
     /// The "New" button: the entry point for every creation action. Its items
-    /// open inside the highlighted row's group — at the level the highlight
-    /// is at — through the same `NewMenuItems` a group's context menu uses.
+    /// always create top-level objects; nested creation goes through a
+    /// group's own context menu, which uses the same `NewMenuItems`.
     private var newMenu: some View {
-        let unit = highlightedWorkUnit(store: store, workUnits: workUnits)
-        return Menu {
-            NewMenuItems(unit: unit,
-                         presentNewWork: { presentNewWork($0, in: unit) },
-                         presentNewGroup: { presentNewGroup(in: unit) })
+        Menu {
+            NewMenuItems(unit: nil,
+                         presentNewWork: { presentNewWork($0, in: nil) },
+                         presentNewGroup: { presentNewGroup(in: nil) })
         } label: {
             Label("New", systemImage: "plus")
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1002,23 +1001,6 @@ struct TabSidebarView: View {
         activeLabelID = label.id
         query = ""
     }
-}
-
-/// The work unit whose nest the sidebar's highlighted row sits in: the
-/// selected group or its Discuss row itself, or the group owning the selected
-/// terminal, web browser, file browser or document. The New menu opens its
-/// new items inside this unit — at the level the highlight is at — and
-/// returns nil for a top-level highlight, so those items open at the top
-/// level too.
-@MainActor
-func highlightedWorkUnit(store: DocumentStore, workUnits: WorkUnitStore) -> WorkUnit? {
-    let id = store.selectedChatWorkUnitID
-        ?? workUnits.selectedWorkUnitID
-        ?? store.selectedTerminal?.workUnitID
-        ?? store.selectedBrowser?.workUnitID
-        ?? store.selectedFileBrowser?.workUnitID
-        ?? store.selectedDocument?.workUnitID
-    return id.flatMap { workUnits.unit($0) }
 }
 
 /// Which sidebar row's title is being edited inline. The row draws the text

@@ -1259,3 +1259,23 @@ verified against the code and fixed.
       delete/archive/ensure, subtree-refused copy, lazy launch
 - [x] `swift build` / `swift test` — 408 tests pass (317 app / 33 suites,
       62 kit, 29 chat)
+
+# New Menu Creates Only Top-Level Objects
+
+- [x] The bottom-left New menu no longer nests what it creates inside the
+      highlighted group (or the group owning the highlighted tab): every item
+      — clone, review, terminal, web browser, file browser, markdown file,
+      empty group — now always lands at the top level
+- [x] Nested creation stays available where it belongs: a group's
+      right-click menu still opens the same `NewMenuItems` with its own unit,
+      so items chosen there nest inside that group
+- [x] `highlightedWorkUnit` is deleted along with its test; the remaining
+      `NewTabActions` tests were reworded to cover the group-menu path they
+      actually exercise
+
+## Verify
+
+- `swift build` / `swift test` — both pass.
+- Manual: highlight a group (or a tab inside one) and use the bottom-left
+  New menu — the new tab/unit appears at the top level, not nested;
+  right-clicking the group and choosing the same item still nests it inside.
