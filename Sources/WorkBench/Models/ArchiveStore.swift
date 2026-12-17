@@ -88,7 +88,15 @@ extension GroupArchive {
 
         var copy = self
         copy.units = units.map { entry -> ArchivedUnit in
-            guard let payloadPath = entry.payloadPath else { return entry }
+            guard let payloadPath = entry.payloadPath else {
+                // A unit with no payload — a nested group whose user-chosen
+                // folder stayed on the archived machine — still re-bases its
+                // folder path, so the record points where that folder's
+                // equivalent lives here.
+                var plain = entry.unit
+                plain.baseFolderPath = plain.baseFolderPath.map(moved)
+                return ArchivedUnit(unit: plain, payloadPath: nil)
+            }
             let unit = entry.unit
             if unit.hasWorktree {
                 let worktree = URL(fileURLWithPath: newRoot)
@@ -370,10 +378,26 @@ final class ArchiveStore: ObservableObject {
                 imageNote = "The container image was not included in this archive: "
                     + error.localizedDescription
                     + " The workspace, records and transcripts are all included; the group's container will be created fresh from its base image when restored."
+                // The carried spec must not promise an image this archive
+                // does not include: a recipient without the handoff tag
+                // could not create the container. Point the archived spec
+                // back at the base image it records, when it knows one.
+                if let rootIndex = archive.units.firstIndex(where: { $0.unit.id == root.id }),
+                   let baseImage = root.container?.baseImage {
+                    archive.units[rootIndex].unit.container?.image = baseImage
+                }
             }
         }
 
         documents.closeTabs(inWorkUnits: ids)
+        // The subtree's containers stop before tar reads their workspaces —
+        // closing the tabs ends only the exec clients, and a process
+        // started inside a container can keep writing to the mounted
+        // workspace mid-archive. If the archive fails they start again, so
+        // the group keeps working; a successful one removes them with the
+        // units.
+        let containerUnits = subtree.filter { $0.container != nil }
+        containerUnits.forEach { workUnits.stopContainer(for: $0) }
         var arguments = ["-czf", partialURL(archive.id).path, "-C", staging.path,
                          "manifest.json", "files"]
         if archive.imageFile != nil {
@@ -390,6 +414,7 @@ final class ArchiveStore: ObservableObject {
         } catch {
             try? fileManager.removeItem(at: partialURL(archive.id))
             try? fileManager.removeItem(at: payloadURL(archive.id))
+            containerUnits.forEach { workUnits.startContainer(for: $0) }
             documents.restoreTabs(archive.tabs)
             throw error
         }
@@ -439,9 +464,18 @@ final class ArchiveStore: ObservableObject {
             if fileManager.fileExists(atPath: image.path) {
                 do {
                     try workUnits.importContainerImage(from: image)
-                    if let index = archive.units.firstIndex(where: { $0.unit.container != nil }) {
+                    if let index = archive.units.firstIndex(where: { $0.unit.container != nil }),
+                       var spec = archive.units[index].unit.container {
                         let tag = WorkUnitStore.handoffImageTag(for: archive.units[index].unit.id)
-                        archive.units[index].unit.container?.image = tag
+                        // Remember the base image before the handoff tag
+                        // takes over, so a later archive that cannot carry
+                        // its image falls back to it instead of promising a
+                        // tag this machine does not have.
+                        if spec.baseImage == nil {
+                            spec.baseImage = spec.image
+                        }
+                        spec.image = tag
+                        archive.units[index].unit.container = spec
                     }
                 } catch {
                     imageNote = "The container image in this archive could not be loaded ("

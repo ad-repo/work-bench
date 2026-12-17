@@ -278,25 +278,29 @@ final class TerminalSessionManager {
     /// Creates a tab's session. Injectable through the initializer
     /// (mirroring `DocumentStore`'s seams) so tests can exercise the reuse
     /// logic with bogus-shell sessions instead of spawning real processes.
-    /// The launch configuration mirrors `TerminalSession`'s own parameter.
-    typealias SessionFactory = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, TerminalLaunch?) -> TerminalSession
+    /// The launch configuration mirrors `TerminalSession`'s own parameter,
+    /// deferred so resolving it — which starts a container — only happens
+    /// when a session is actually created.
+    typealias SessionFactory = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, @escaping @MainActor () -> TerminalLaunch?) -> TerminalSession
 
     private var sessions: [TerminalTab.ID: TerminalSession] = [:]
     private let sessionFactory: SessionFactory
 
     /// Creates a manager, defaulting to real terminal sessions.
     init(sessionFactory: @escaping SessionFactory = { terminal, onTitleChange, launch in
-        TerminalSession(terminal: terminal, onTitleChange: onTitleChange, launch: launch)
+        TerminalSession(terminal: terminal, onTitleChange: onTitleChange, launch: launch())
     }) {
         self.sessionFactory = sessionFactory
     }
 
     /// Returns the tab's session, creating it (and spawning the shell) on
     /// first request. `onTitleChange` receives title updates from the running
-    /// program and is only stored when a session is created.
+    /// program and is only stored when a session is created. `launch` is only
+    /// resolved when a session is created — a cached session never pays for
+    /// container startup.
     func session(_ terminal: TerminalTab,
                  onTitleChange: (@MainActor (String) -> Void)? = nil,
-                 launch: TerminalLaunch? = nil) -> TerminalSession {
+                 launch: @escaping @MainActor () -> TerminalLaunch? = { nil }) -> TerminalSession {
         if let existing = sessions[terminal.id] { return existing }
         let session = sessionFactory(terminal, onTitleChange, launch)
         sessions[terminal.id] = session

@@ -210,9 +210,8 @@ struct GroupBaseFolderTests {
         defer { fixture.store.closeAll() }
 
         // A generated workspace folder is app-owned: it goes with the record.
-        let folder = try fixture.workUnits.createGroupFolder(named: "Keep Me")
-        let group = try fixture.workUnits.createGroup(title: "Keep Me",
-                                                  baseFolderPath: folder.path)
+        let group = try fixture.workUnits.createGroup(title: "Keep Me")
+        let folder = try #require(group.baseFolderURL)
         // A folder the user chose does not match the generated shape and
         // stays on disk.
         let chosen = try fixture.folder(named: "Chosen")
@@ -226,5 +225,27 @@ struct GroupBaseFolderTests {
         try fixture.workUnits.delete(other.id)
         #expect(fixture.workUnits.unit(other.id) == nil)
         #expect(FileManager.default.fileExists(atPath: chosen.path))
+    }
+
+    @Test("deleting a group never removes another unit's workspace it was pointed at")
+    func deletingGroupKeepsAReferencedWorkspace() throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        // Group A owns a generated workspace; group B is pointed at it.
+        let owner = try fixture.workUnits.createGroup(title: "Owner")
+        let workspace = try #require(owner.baseFolderURL)
+        let borrower = try fixture.workUnits.createGroup(title: "Borrower",
+                                                     baseFolderPath: workspace.path)
+
+        // Deleting the borrower keeps the folder, and archiving it carries
+        // no payload for a folder it does not own.
+        try fixture.workUnits.delete(borrower.id)
+        #expect(FileManager.default.fileExists(atPath: workspace.path))
+        #expect(fixture.workUnits.managedRelativePath(of: owner) != nil)
+
+        let pointing = try fixture.workUnits.createGroup(title: "Pointing",
+                                                     baseFolderPath: workspace.path)
+        #expect(fixture.workUnits.managedRelativePath(of: pointing) == nil)
     }
 }

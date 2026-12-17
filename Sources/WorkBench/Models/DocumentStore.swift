@@ -92,7 +92,7 @@ final class DocumentStore: ObservableObject {
     typealias SessionRemover = @MainActor (TerminalTab.ID) -> Void
     /// Receives how the tab launches — a container-backed unit's
     /// `podman exec` — resolved at session-creation time.
-    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, TerminalLaunch?) -> TerminalSession
+    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, @escaping @MainActor () -> TerminalLaunch?) -> TerminalSession
     /// The external link opener — the seam link routing uses so tests can
     /// record non-web links (mailto:, etc.) instead of launching system
     /// handlers.
@@ -313,13 +313,17 @@ final class DocumentStore: ObservableObject {
     /// The tab's terminal session, created (and spawned) on first request
     /// through the injected session seam; the session's title updates stream
     /// back into the tab list. Returns nil for an id that is not an open tab.
+    /// The launch is resolved lazily, so a cached session never runs the
+    /// container startup a resolution would trigger.
     func session(_ id: TerminalTab.ID) -> TerminalSession? {
         guard let terminal = terminals.first(where: { $0.id == id }) else { return nil }
         return terminalSessionProvider(terminal,
                                        { [weak self] title in
                                            self?.updateTerminalTitle(id, title: title)
                                        },
-                                       resolveLaunch(for: terminal))
+                                       { [weak self] in
+                                           self?.resolveLaunch(for: terminal)
+                                       })
     }
 
     /// How the tab's session launches: `podman exec` when its unit runs in a
@@ -958,8 +962,16 @@ final class DocumentStore: ObservableObject {
             copyFailure = "\(target.title) has no folder to copy into."
             return
         }
-        // A file already sitting in the destination is not copied onto itself.
-        guard url.deletingLastPathComponent().standardizedFileURL != root.standardizedFileURL else {
+        // A file already sitting in the destination is not copied onto
+        // itself, and a folder containing the destination cannot be copied
+        // into its own subtree — the copy would run forever duplicating
+        // itself on the main thread.
+        let sourcePath = url.standardizedFileURL.path
+        let rootPath = root.standardizedFileURL.path
+        guard url.deletingLastPathComponent().standardizedFileURL.path != rootPath,
+              sourcePath != rootPath,
+              !rootPath.hasPrefix(sourcePath + "/") else {
+            copyFailure = "\(url.lastPathComponent) cannot be copied into itself."
             return
         }
         let destination = Self.availableCopyURL(for: url, in: root)

@@ -1217,3 +1217,45 @@ the same way, since they live in the folder the tarball carries.
       restore, and confirm the restoring OpenCode sees it (not run:
       needs a live app and a second reviews folder)
 
+
+# Review findings on group workspaces (PR #8)
+
+All eleven CodeRabbit findings on the container/group-workspace PR,
+verified against the code and fixed.
+
+- [x] Stale container policy: `setContainer` and `setBaseFolder` now
+      drop the live container on every change (mount and network policy
+      are fixed at `podman run`), and `removeContainer` goes by the
+      stable name without the spec guard, so a "Run Terminals Locally"
+      detour can no longer orphan a container
+- [x] Sealed containers (`hostFileAccess: "none"`) exec without
+      `-w /workspace` — the mount does not exist there
+- [x] Copying a folder that contains the destination is refused with a
+      copy failure instead of recursing into its own subtree forever
+- [x] Workspace ownership is explicit: `WorkUnit.ownsBaseFolder`
+      (legacy records fall back to the generated-name shape), set true
+      only for store-generated folders — delete/archive can never remove
+      another unit's workspace a group was pointed at
+- [x] Archiving stops the subtree's containers before tar reads their
+      mounted workspaces and restarts them when the archive fails
+- [x] `GroupArchive.relocated` re-bases payload-less groups' chosen
+      folder paths too
+- [x] Restore remembers the base image (`ContainerSpec.baseImage`)
+      before the handoff tag takes over; a re-archive that cannot carry
+      its image rewrites the manifest's spec back so the recipient never
+      sees a tag it lacks; the configuration sheet keeps the memory only
+      while the image is untouched
+- [x] Launch resolution is lazy: `TerminalSessionManager`/`DocumentStore`
+      take a `() -> TerminalLaunch?` closure, so a cached session never
+      runs podman on every pane appearance
+- [x] `ensureWorkspace` requires a real directory (a file where the
+      folder was does not qualify) and preserves an unavailable chosen
+      folder's path instead of silently replacing it
+- [x] Container configuration sheet warns that saving replaces the
+      container, discarding in-container state
+- [x] Tests: container lifecycle (clear/change spec, changed base
+      folder), sealed exec shape, stop/start around failed archives,
+      base-image round-trip and fallback, ownership on
+      delete/archive/ensure, subtree-refused copy, lazy launch
+- [x] `swift build` / `swift test` — 408 tests pass (317 app / 33 suites,
+      62 kit, 29 chat)

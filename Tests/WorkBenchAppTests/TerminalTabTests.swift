@@ -24,6 +24,33 @@ struct TerminalTabTests {
         return DocumentStore(labels: LabelStore(storageURL: scratchLabels))
     }
 
+    @Test("a cached session never resolves its launch again")
+    func cachedSessionSkipsLaunchResolution() {
+        // A bogus shell path keeps the stub session from spawning a process.
+        let stub = TerminalSession(
+            terminal: TerminalTab(workingDirectory: FileManager.default.temporaryDirectory),
+            shellPath: "/nonexistent/shell-\(UUID().uuidString)")
+        let terminal = TerminalTab(workingDirectory: FileManager.default.temporaryDirectory)
+        // Resolving a launch starts a container; the factory here mirrors
+        // the real one and resolves once, at session creation.
+        let manager = TerminalSessionManager(sessionFactory: { _, _, launch in
+            _ = launch()
+            return stub
+        })
+
+        var resolutions = 0
+        func countingLaunch() -> TerminalLaunch? {
+            resolutions += 1
+            return nil
+        }
+
+        let first = manager.session(terminal, launch: countingLaunch)
+        let second = manager.session(terminal, launch: countingLaunch)
+
+        #expect(first === second)
+        #expect(resolutions == 1)
+    }
+
     @Test("terminals open as top-level tabs and close cleanly")
     func terminalLifecycle() throws {
         let store = makeStore()

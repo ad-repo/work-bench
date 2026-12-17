@@ -78,6 +78,12 @@ struct PullRequest: Equatable {
 struct ContainerSpec: Codable, Equatable {
     /// The OCI image the container runs, e.g. "docker.io/library/ubuntu:24.04".
     var image: String
+    /// The image the container was configured with before a restore pointed
+    /// the spec at the handoff image a carried archive loaded, so a later
+    /// archive that cannot carry its image falls back to this instead of
+    /// promising a tag the recipient does not have. Nil until a restore
+    /// loads a carried image; missing in older records.
+    var baseImage: String? = nil
     /// The shell executed inside the container. Nil means `/bin/bash`.
     var shell: String?
     /// Whether container processes may reach the network. Nil means they may.
@@ -131,6 +137,13 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// worktree (for git-backed units) or the home folder. Missing in records
     /// saved before base folders existed.
     var baseFolderPath: String?
+    /// Whether the store generated the group's base folder itself (true) or
+    /// the user pointed the group at one (false) — what deleting and
+    /// archiving go by, so one group can never remove another unit's
+    /// workspace merely by having been pointed at it. Missing in records
+    /// saved before ownership was tracked, which fall back to the folder's
+    /// generated-name shape (see `ownsWorkspaceFolder`).
+    var ownsBaseFolder: Bool?
     /// An optional sidebar tint the user picked for this group.
     var colorHex: String?
     /// Whether the group's nested contents are expanded in the sidebar. Saved
@@ -157,6 +170,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          createdAt: Date = Date(),
          parentID: WorkUnit.ID? = nil,
          baseFolderPath: String? = nil,
+         ownsBaseFolder: Bool? = nil,
          container: ContainerSpec? = nil) {
         self.id = id
         self.sourceURL = sourceURL
@@ -170,6 +184,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         self.createdAt = createdAt
         self.parentID = parentID
         self.baseFolderPath = baseFolderPath
+        self.ownsBaseFolder = ownsBaseFolder
         self.container = container
     }
 
@@ -183,6 +198,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
          parentID: WorkUnit.ID? = nil,
          issueReference: String? = nil,
          baseFolderPath: String? = nil,
+         ownsBaseFolder: Bool? = nil,
          container: ContainerSpec? = nil) {
         self.init(id: id,
                   sourceURL: Self.emptySourceURL,
@@ -196,6 +212,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
                   createdAt: createdAt,
                   parentID: parentID,
                   baseFolderPath: baseFolderPath,
+                  ownsBaseFolder: ownsBaseFolder,
                   container: container)
     }
 
@@ -214,6 +231,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         isExpanded = try values.decodeIfPresent(Bool.self, forKey: .isExpanded) ?? false
         parentID = try values.decodeIfPresent(UUID.self, forKey: .parentID)
         baseFolderPath = try values.decodeIfPresent(String.self, forKey: .baseFolderPath)
+        ownsBaseFolder = try values.decodeIfPresent(Bool.self, forKey: .ownsBaseFolder)
         container = try values.decodeIfPresent(ContainerSpec.self, forKey: .container)
         createdAt = try values.decode(Date.self, forKey: .createdAt)
     }
@@ -230,6 +248,7 @@ struct WorkUnit: Identifiable, Codable, Equatable {
         case isExpanded
         case parentID
         case baseFolderPath
+        case ownsBaseFolder
         case container
         case createdAt
     }
@@ -244,6 +263,17 @@ struct WorkUnit: Identifiable, Codable, Equatable {
     /// The base folder as a URL, without checking that it still exists.
     var baseFolderURL: URL? {
         baseFolderPath.map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Whether the store owns the group's base folder and may remove it on
+    /// delete or archive: explicitly tracked when `ownsBaseFolder` is set,
+    /// and — for records saved before ownership was tracked — decided by
+    /// the folder's generated-name shape, which a user-chosen folder only
+    /// matches by coincidence.
+    var ownsWorkspaceFolder: Bool {
+        if let ownsBaseFolder { return ownsBaseFolder }
+        guard let name = baseFolderURL?.lastPathComponent else { return false }
+        return WorkUnitStore.isGeneratedUnitDirectoryName(name)
     }
 
     /// The folder new tabs opened with this group start from: the base folder

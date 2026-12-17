@@ -294,7 +294,7 @@ struct ReviewOverviewView: View {
     private func configureContainer() {
         let alert = NSAlert()
         alert.messageText = "Container for “\(unit.title)”"
-        alert.informativeText = "Terminals in this unit run inside a Podman container, with the unit's folder mounted at /workspace. The container is created the first time a terminal opens. The restrictions below govern container processes only — the app's own panes keep full access, so a sealed mount still shows the host folder in the app that the container cannot see."
+        alert.informativeText = "Terminals in this unit run inside a Podman container, with the unit's folder mounted at /workspace. The container is created the first time a terminal opens. The restrictions below govern container processes only — the app's own panes keep full access, so a sealed mount still shows the host folder in the app that the container cannot see. Saving replaces an existing container, discarding anything installed inside it, so the new settings take effect on the next terminal."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Run Terminals Locally")
         alert.addButton(withTitle: "Cancel")
@@ -339,7 +339,12 @@ struct ReviewOverviewView: View {
         let image = imageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !image.isEmpty else { return }
         let shell = shellField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A typed image is the container's new base; the remembered one
+        // only survives while the image is untouched, so a restore's
+        // handoff tag cannot outlive the user's own configuration.
+        let baseImage = image == (unit.container?.image ?? "") ? unit.container?.baseImage : nil
         workUnits.setContainer(ContainerSpec(image: image,
+                                             baseImage: baseImage,
                                              shell: shell.isEmpty ? nil : shell,
                                              networkAccess: networkCheck.state == .on,
                                              hostFileAccess: ["rw", "ro", "none"][mountPopup.indexOfSelectedItem]),

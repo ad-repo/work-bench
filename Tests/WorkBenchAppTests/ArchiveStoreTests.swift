@@ -354,6 +354,23 @@ struct ArchiveStoreTests {
         #expect(unchanged.bundledFiles == empty.bundledFiles)
     }
 
+    @Test("re-basing moves a payload-less group's chosen folder too")
+    func rebasesPayloadlessGroupFolder() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let archive = Self.portableArchive(reviewsFolder: "/Users/sam/Library/Application Support/MarkdownViewer/Reviews")
+        // A nested group with a user-chosen folder rides with no payload —
+        // the folder stayed on the archived machine — but its path still
+        // re-bases onto this machine's home.
+        var withGroup = archive
+        let group = WorkUnit(title: "Plans", baseFolderPath: "/Users/sam/Docs/Plans")
+        withGroup.units.append(ArchivedUnit(unit: group, payloadPath: nil))
+
+        let reviews = home + "/Library/Application Support/MarkdownViewer/Reviews"
+        let moved = withGroup.relocated(toReviewsFolder: URL(fileURLWithPath: reviews))
+
+        #expect(moved.units.last?.unit.baseFolderPath == home + "/Docs/Plans")
+    }
+
     @Test("restoring where the reviews folder lives elsewhere re-bases everything onto it")
     func restoreOnAnotherMachine() async throws {
         let source = Fixture()

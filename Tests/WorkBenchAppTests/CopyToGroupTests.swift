@@ -119,6 +119,29 @@ struct CopyToGroupTests {
                 workspace.appendingPathComponent("notes 2.md").path))
     }
 
+    @Test("a folder containing the destination is refused, not copied into itself")
+    func folderContainingDestinationIsRefused() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let target = try fixture.workUnits.createGroup(title: "Target")
+        let workspace = try #require(target.baseFolderURL)
+        // The reviews folder holds that workspace, so copying it into the
+        // group would copy the destination into its own subtree — forever.
+        let reviews = fixture.reviewsDirectory
+
+        fixture.store.copyDocument(at: reviews, to: target.id, workUnits: fixture.workUnits)
+
+        let message = try #require(fixture.store.copyFailure)
+        #expect(message.contains("cannot be copied into itself"))
+        #expect(fixture.store.documents.count == 0)
+        // The reviews folder — destination's own ancestor — never lands
+        // inside the workspace. (The template files created with the
+        // workspace are still there.)
+        #expect(!FileManager.default.fileExists(atPath:
+                workspace.appendingPathComponent(reviews.lastPathComponent).path))
+    }
+
     @Test("an unsaved source blocks the copy with a plain-language reason")
     func dirtySourceBlocks() throws {
         let fixture = Fixture()

@@ -91,9 +91,9 @@ struct ContainerTerminalTests {
         }
     }
 
-    /// The archive round-trip fixture: a real ArchiveStore (real tar) against
-    /// a store whose podman is a recorder, so the image's ride through the
-    /// tarball is exercised for real.
+    /// The archive round-trip fixture: a real ArchiveStore (real tar by
+    /// default) against a store whose podman is a recorder, so the image's
+    /// ride through the tarball is exercised for real.
     @MainActor
     private struct ArchiveFixture {
         let root: URL
@@ -105,7 +105,7 @@ struct ContainerTerminalTests {
         let chats: ChatStore
         let archives: ArchiveStore
 
-        init() {
+        init(tar: @escaping ArchiveStore.TarRunner = { try ArchiveStore.runTar($0) }) {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("container-archive-\(UUID().uuidString)", isDirectory: true)
                 .standardizedFileURL
@@ -126,7 +126,7 @@ struct ContainerTerminalTests {
                                   sessionDefaults: makeScratchDefaults(),
                                   labels: LabelStore(storageURL: root.appendingPathComponent("labels.json")))
             chats = ChatFixture(chatStorageURL: nil).chat
-            archives = ArchiveStore(directory: archivesDirectory)
+            archives = ArchiveStore(directory: archivesDirectory, tar: tar)
         }
 
         func cleanUp() {
@@ -231,10 +231,18 @@ struct ContainerTerminalTests {
         let readonly = try fixture.workUnits.createGroup(title: "ReadOnly")
         fixture.workUnits.setContainer(ContainerSpec(image: "img", hostFileAccess: "ro"),
                                        for: readonly.id)
-        _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: readonly.id))
+        let readonlyLaunch = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: readonly.id))
+        #expect(readonlyLaunch.arguments.contains("-w"))
         let arguments = fixture.recorder.recorded(startingWith: "run").last
         #expect(arguments?.contains("-v") == true)
         #expect(arguments?.contains { $0.hasSuffix(":/workspace:ro") } == true)
+
+        // A sealed container mounts no workspace, so exec cannot cd into
+        // /workspace; the image's default working directory is used.
+        let sealedLaunch = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
+        #expect(sealedLaunch.arguments == ["exec", "-it",
+                                           WorkUnitStore.containerName(for: group.id),
+                                           "/bin/bash"])
     }
 
     @Test("a failing podman falls back to a local shell with a note, once per unit")
@@ -295,6 +303,10 @@ struct ContainerTerminalTests {
         let save = fixture.recorder.recorded(startingWith: "save")
         #expect(save.count == 1)
         #expect(save.first?.dropFirst().first == "-o")
+        // The container stops before tar reads the workspace, so nothing
+        // inside it can write mid-archive.
+        #expect(fixture.recorder.recorded(startingWith: "stop")
+                == [["stop", WorkUnitStore.containerName(for: group.id)]])
 
         try await fixture.archives.restore(archive.id,
                                            workUnits: fixture.workUnits,
@@ -306,15 +318,62 @@ struct ContainerTerminalTests {
         #expect(load.first?.contains("-i") == true)
         // The restored unit points at the committed image, so its installed
         // packages survive; the container is created from it on the next
-        // terminal open.
+        // terminal open. The base image it replaced is remembered, so a
+        // later archive that cannot carry its image falls back to it.
         let restored = try #require(fixture.workUnits.unit(group.id))
         #expect(restored.container?.image == tag)
+        #expect(restored.container?.baseImage == "docker.io/library/ubuntu:24.04")
 
         // And its next terminal creates the container from that image.
         fixture.recorder.containerExists = false
         _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
         let run = fixture.recorder.recorded(startingWith: "run").last
         #expect(run?.contains(tag) == true)
+    }
+
+    @Test("a re-archive that cannot carry its image falls back to the base image")
+    func rearchiveWithoutPodmanFallsBackToBaseImage() async throws {
+        let fixture = ArchiveFixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "docker.io/library/ubuntu:24.04"),
+                                       for: group.id)
+        fixture.recorder.containerExists = true
+        let first = try await fixture.archives.archive(group.id,
+                                                       workUnits: fixture.workUnits,
+                                                       documents: fixture.store,
+                                                       chats: fixture.chats)
+        try await fixture.archives.restore(first.id,
+                                           workUnits: fixture.workUnits,
+                                           documents: fixture.store,
+                                           chats: fixture.chats)
+
+        // The re-archive cannot commit an image (podman failing here) and
+        // carries no container, so its spec must not promise the handoff
+        // tag — the restoring machine would not have it.
+        fixture.recorder.failure = "podman machine not running"
+        let second = try await fixture.archives.archive(group.id,
+                                                        workUnits: fixture.workUnits,
+                                                        documents: fixture.store,
+                                                        chats: fixture.chats)
+        #expect(second.imageFile == nil)
+        let archivedSpec = try #require(second.units.first?.unit.container)
+        #expect(archivedSpec.image == "docker.io/library/ubuntu:24.04")
+
+        // The recipient restores without loading anything, and the next
+        // terminal still creates a container from a real image.
+        try await fixture.archives.restore(second.id,
+                                           workUnits: fixture.workUnits,
+                                           documents: fixture.store,
+                                           chats: fixture.chats)
+        let restored = try #require(fixture.workUnits.unit(group.id))
+        #expect(restored.container?.image == "docker.io/library/ubuntu:24.04")
+        fixture.recorder.failure = nil
+        fixture.recorder.containerExists = false
+        _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
+        #expect(fixture.recorder.recorded(startingWith: "run").last?
+            .contains("docker.io/library/ubuntu:24.04") == true)
     }
 
     @Test("archiving without a working podman skips the image and says so")
@@ -338,6 +397,30 @@ struct ContainerTerminalTests {
         #expect(note.contains("image was not included"))
         fixture.archives.dismissNote()
         #expect(fixture.archives.note == nil)
+    }
+
+    @Test("a failed archive restarts the stopped containers")
+    func failedArchiveRestartsContainers() async throws {
+        let fixture = ArchiveFixture(tar: { _ in throw ArchiveError.tarFailed("disk full") })
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "img"), for: group.id)
+        fixture.recorder.containerExists = true
+
+        await #expect(throws: ArchiveError.tarFailed("disk full")) {
+            try await fixture.archives.archive(group.id,
+                                               workUnits: fixture.workUnits,
+                                               documents: fixture.store,
+                                               chats: fixture.chats)
+        }
+
+        let name = WorkUnitStore.containerName(for: group.id)
+        // The container stopped before the (failed) compression and starts
+        // again with it, so the group keeps working.
+        #expect(fixture.recorder.recorded(startingWith: "stop") == [["stop", name]])
+        #expect(fixture.recorder.recorded(startingWith: "start") == [["start", name]])
+        #expect(fixture.workUnits.unit(group.id)?.container != nil)
     }
 
     @Test("a restore whose image will not load still restores the group")
@@ -401,8 +484,75 @@ struct ContainerTerminalTests {
 
         try fixture.workUnits.delete(group.id)
 
+        // The container is removed even after its spec was cleared mid-life,
+        // so a "Run Terminals Locally" detour cannot orphan it.
         #expect(fixture.recorder.recorded(startingWith: "rm")
-                == [["rm", "-f", name]])
+                .allSatisfy { $0 == ["rm", "-f", name] })
+        #expect(fixture.recorder.recorded(startingWith: "rm").count == 2)
+    }
+
+    @Test("clearing a unit's container spec removes the live container")
+    func clearingSpecRemovesContainer() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "img"), for: group.id)
+        let name = WorkUnitStore.containerName(for: group.id)
+        fixture.recorder.containerExists = true
+
+        fixture.workUnits.setContainer(nil, for: group.id)
+
+        #expect(fixture.recorder.recorded(startingWith: "rm").last == ["rm", "-f", name])
+    }
+
+    @Test("changing a unit's container spec drops the old container so restrictions apply")
+    func changedSpecRecreatesContainer() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        let name = WorkUnitStore.containerName(for: group.id)
+        fixture.workUnits.setContainer(ContainerSpec(image: "img",
+                                                     networkAccess: true,
+                                                     hostFileAccess: "rw"),
+                                       for: group.id)
+        fixture.recorder.containerExists = true
+        _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
+        #expect(fixture.recorder.recorded(startingWith: "run").isEmpty)
+
+        // Tightening the restrictions must not leave the permissive
+        // container running: saving drops it, and the next launch recreates.
+        fixture.workUnits.setContainer(ContainerSpec(image: "img",
+                                                     networkAccess: false,
+                                                     hostFileAccess: "ro"),
+                                       for: group.id)
+        #expect(fixture.recorder.recorded(startingWith: "rm").last == ["rm", "-f", name])
+        // The removal really happened, so the next launch builds a fresh
+        // container from the tightened spec.
+        fixture.recorder.containerExists = false
+        _ = try #require(fixture.workUnits.terminalLaunch(forWorkUnitID: group.id))
+        let run = fixture.recorder.recorded(startingWith: "run")
+        #expect(run.count == 1)
+        #expect(run.first?.contains("--network") == true)
+        #expect(run.first?.contains { $0.hasSuffix(":/workspace:ro") } == true)
+    }
+
+    @Test("a changed base folder drops a unit's container so the mount follows")
+    func changedBaseFolderRecreatesContainer() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        let group = try fixture.workUnits.createGroup(title: "Sandbox")
+        fixture.workUnits.setContainer(ContainerSpec(image: "img"), for: group.id)
+        let name = WorkUnitStore.containerName(for: group.id)
+        fixture.recorder.containerExists = true
+
+        let chosen = fixture.root.appendingPathComponent("Chosen", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        fixture.workUnits.setBaseFolder(chosen.path, for: group.id)
+
+        #expect(fixture.recorder.recorded(startingWith: "rm").last == ["rm", "-f", name])
     }
 
     @Test("a session for a container launch validates the podman binary and shows its suggestion")
@@ -435,7 +585,7 @@ struct ContainerTerminalTests {
         let store = DocumentStore(
             terminalSessionProvider: { terminal, _, launch in
                 resolvedID = terminal.workUnitID
-                resolvedLaunch = launch
+                resolvedLaunch = launch()
                 return stub
             },
             terminalLaunchResolver: { id in

@@ -142,6 +142,39 @@ struct GroupWorkspaceTests {
         #expect(fixture.workUnits.managedRelativePath(of: group) == nil)
     }
 
+    @Test("a chosen folder that is only unavailable keeps its path instead of being replaced")
+    func unavailableChosenFolderIsPreserved() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        // The folder lives on a disk that is not mounted here.
+        let unmounted = "/Volumes/NotMounted-\(UUID().uuidString)/Plans"
+        let group = try fixture.workUnits.createGroup(title: "Plans", baseFolderPath: unmounted)
+
+        // No workspace can be resolved and — the point — nothing replaces
+        // the chosen path, so remounting the disk brings the group back.
+        #expect(fixture.workUnits.ensureWorkspace(for: group.id) == nil)
+        let preserved = try #require(fixture.workUnits.unit(group.id))
+        #expect(preserved.baseFolderPath == unmounted)
+        #expect(fixture.workUnits.managedRelativePath(of: group) == nil)
+    }
+
+    @Test("a regular file where the chosen folder was is not a workspace")
+    func fileWhereFolderWasIsNotAWorkspace() throws {
+        let fixture = Fixture()
+        defer { fixture.cleanUp() }
+
+        // A sync client replaced the folder with a file, say. The file is
+        // not handed out as a workspace, and its path is kept.
+        let impostor = fixture.root.appendingPathComponent("Plans")
+        try "# not a folder".write(to: impostor, atomically: true, encoding: .utf8)
+        let group = try fixture.workUnits.createGroup(title: "Plans", baseFolderPath: impostor.path)
+
+        #expect(fixture.workUnits.ensureWorkspace(for: group.id) == nil)
+        let preserved = try #require(fixture.workUnits.unit(group.id))
+        #expect(preserved.baseFolderPath == impostor.path)
+    }
+
     @Test("new terminal, Markdown and file-browser tabs open in the group's workspace")
     func newTabsOpenInWorkspace() throws {
         let fixture = Fixture()
