@@ -656,8 +656,17 @@ struct TabSidebarView: View {
         .contextMenu {
             sidebarContextMenu(for: .workUnit(unit))
         }
-        .onDrop(of: [.fileURL], isTargeted: dropTarget) { providers in
-            store.moveDroppedFiles(providers, to: unit.id)
+        // Sidebar rows drag their file URL as `public.url` while Finder drags
+        // carry `public.file-url`, so both types are declared: without the
+        // second, a sidebar drag never targeted the row and fell through to
+        // the window-level open handler, reading as "nothing happened".
+        .onDrop(of: [.fileURL, .url], isTargeted: dropTarget) { providers in
+            // Option-drag copies the file into the group's workspace; a
+            // plain drag keeps today's move-into-the-group behavior.
+            if NSEvent.modifierFlags.contains(.option) {
+                return store.copyDroppedFiles(providers, into: unit.id, workUnits: workUnits)
+            }
+            return store.moveDroppedFiles(providers, to: unit.id)
         })
     }
 
@@ -1622,7 +1631,7 @@ private struct SidebarContextMenu: View {
                 store.openTerminal(in: unit.worktreeURL, workUnitID: unit.id)
             }
             Button("New Markdown in Worktree") {
-                NewTabActions.addMarkdown(store: store, to: unit)
+                NewTabActions.addMarkdown(store: store, workUnits: workUnits, to: unit)
             }
             if actions.showsOpenSource {
                 Button("New Browser in Worktree") {
@@ -1741,7 +1750,7 @@ private struct SidebarContextMenu: View {
     private func confirmDelete(_ unit: WorkUnit) {
         let alert = NSAlert()
         alert.messageText = "Delete “\(unit.title)”?"
-        alert.informativeText = "The group will be removed. Its files stay open at the top level."
+        alert.informativeText = deleteMessage(for: unit)
         alert.addButton(withTitle: "Delete Group")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -1752,6 +1761,15 @@ private struct SidebarContextMenu: View {
         // Documents land in the deleted group's parent — the top level when
         // it had none — mirroring how nested groups move up a level.
         store.unnestDocuments(inWorkUnit: unit.id, to: unit.parentID)
+    }
+
+    /// What deleting the group will do to disk: a generated workspace goes
+    /// with the record, a user-chosen base folder stays.
+    private func deleteMessage(for unit: WorkUnit) -> String {
+        if let base = unit.baseFolderURL, workUnits.isManagedUnitDirectory(base) {
+            return "The group and its workspace folder will be removed from disk. Open documents stay open at the top level; files inside the workspace are deleted."
+        }
+        return "The group will be removed. Its files stay open at the top level."
     }
 }
 

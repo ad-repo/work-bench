@@ -172,6 +172,10 @@ private struct FileBrowserPaneContent: View {
                     .onTapGesture(count: 2) {
                         activate(entry)
                     }
+                    // Drags out of the browser land on group rows through the
+                    // same file-URL drop path: plain drag nests the file,
+                    // Option-drag copies it into the group's workspace.
+                    .draggable(entry.url)
                     .contextMenu {
                         Button(entry.isDirectory ? "Open Folder" : "Open File") {
                             activate(entry)

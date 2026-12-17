@@ -26,6 +26,12 @@ struct GroupArchive: Identifiable, Codable {
     /// Copies of documents that live outside the archived worktrees:
     /// original path → file name under `files/` in the payload.
     var bundledFiles: [String: String]
+    /// The committed container image inside the payload, when it carries one
+    /// — `podman save`'s output for the archived root unit's container.
+    /// Optional so archives made before containers existed decode unchanged;
+    /// nil also covers a group with no container, or a best-effort skip when
+    /// podman was unavailable.
+    var imageFile: String? = nil
     /// The OpenCode sessions that ran in the subtree's worktrees, exported
     /// into them as handoff files. Optional so archives made before that
     /// existed still decode; nil also covers a subtree with no sessions.
@@ -82,27 +88,41 @@ extension GroupArchive {
 
         var copy = self
         copy.units = units.map { entry -> ArchivedUnit in
-            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else {
-                return entry
+            guard let payloadPath = entry.payloadPath else {
+                // A unit with no payload — a nested group whose user-chosen
+                // folder stayed on the archived machine — still re-bases its
+                // folder path, so the record points where that folder's
+                // equivalent lives here.
+                var plain = entry.unit
+                plain.baseFolderPath = plain.baseFolderPath.map(moved)
+                return ArchivedUnit(unit: plain, payloadPath: nil)
             }
             let unit = entry.unit
-            let worktree = URL(fileURLWithPath: newRoot)
-                .appendingPathComponent(payloadPath, isDirectory: true)
-                .appendingPathComponent("worktree", isDirectory: true)
-                .standardizedFileURL.path
-            return ArchivedUnit(unit: WorkUnit(id: unit.id,
-                                               sourceURL: unit.sourceURL,
-                                               kind: unit.kind,
-                                               issueReference: unit.issueReference,
-                                               title: unit.title,
-                                               worktreePath: worktree,
-                                               labelIDs: unit.labelIDs,
-                                               colorHex: unit.colorHex,
-                                               isExpanded: unit.isExpanded,
-                                               createdAt: unit.createdAt,
-                                               parentID: unit.parentID,
-                                               baseFolderPath: unit.baseFolderPath.map(moved)),
-                                payloadPath: payloadPath)
+            if unit.hasWorktree {
+                let worktree = URL(fileURLWithPath: newRoot)
+                    .appendingPathComponent(payloadPath, isDirectory: true)
+                    .appendingPathComponent("worktree", isDirectory: true)
+                    .standardizedFileURL.path
+                return ArchivedUnit(unit: WorkUnit(id: unit.id,
+                                                   sourceURL: unit.sourceURL,
+                                                   kind: unit.kind,
+                                                   issueReference: unit.issueReference,
+                                                   title: unit.title,
+                                                   worktreePath: worktree,
+                                                   labelIDs: unit.labelIDs,
+                                                   colorHex: unit.colorHex,
+                                                   isExpanded: unit.isExpanded,
+                                                   createdAt: unit.createdAt,
+                                                   parentID: unit.parentID,
+                                                   baseFolderPath: unit.baseFolderPath.map(moved),
+                                                   container: unit.container),
+                                    payloadPath: payloadPath)
+            }
+            // A group's workspace is its base folder, pinned to the old
+            // reviews root by the payload path, so it re-bases the same way.
+            var group = unit
+            group.baseFolderPath = unit.baseFolderPath.map(moved)
+            return ArchivedUnit(unit: group, payloadPath: payloadPath)
         }
         var view = tabs
         view.paths = view.paths.map(moved)
@@ -135,14 +155,22 @@ extension GroupArchive {
     }
 
     /// The reviews folder the archive's units were archived under, as pinned
-    /// down by a unit's absolute worktree path and its stored relative
-    /// folder: `worktreePath` is `<reviews>/<payloadPath>/worktree`.
+    /// down by a unit's absolute folder and its stored relative path: a git
+    /// unit's `worktreePath` is `<reviews>/<payloadPath>/worktree`, and a
+    /// group's workspace `baseFolderPath` is `<reviews>/<payloadPath>`.
     private static func archivedReviewsFolder(of units: [ArchivedUnit]) -> String? {
         for entry in units {
-            guard let payloadPath = entry.payloadPath, entry.unit.hasWorktree else { continue }
-            let unitFolder = URL(fileURLWithPath: entry.unit.worktreePath)
-                .deletingLastPathComponent().standardizedFileURL.path
-            guard unitFolder.hasSuffix("/" + payloadPath) else { continue }
+            guard let payloadPath = entry.payloadPath else { continue }
+            let absolutePath: String?
+            if entry.unit.hasWorktree {
+                absolutePath = URL(fileURLWithPath: entry.unit.worktreePath)
+                    .deletingLastPathComponent().standardizedFileURL.path
+            } else if let baseFolderPath = entry.unit.baseFolderPath {
+                absolutePath = URL(fileURLWithPath: baseFolderPath).standardizedFileURL.path
+            } else {
+                continue
+            }
+            guard let unitFolder = absolutePath, unitFolder.hasSuffix("/" + payloadPath) else { continue }
             return String(unitFolder.dropLast(payloadPath.count + 1))
         }
         return nil
@@ -222,6 +250,10 @@ final class ArchiveStore: ObservableObject {
     @Published private(set) var activity: String?
     /// The last failure to show the user, until dismissed.
     @Published private(set) var failure: String?
+    /// A best-effort note about the last archive or restore — an image that
+    /// was skipped or could not be loaded, while everything else succeeded.
+    /// Distinct from `failure`, which means the operation itself failed.
+    @Published private(set) var note: String?
 
     let directory: URL
     private let tar: TarRunner
@@ -315,12 +347,15 @@ final class ArchiveStore: ObservableObject {
         let files = staging.appendingPathComponent("files", isDirectory: true)
         try fileManager.createDirectory(at: files, withIntermediateDirectories: true)
 
+        // Every payload root — a git unit's folder or a group's workspace —
+        // so documents inside them ride in the payload folder and are not
+        // also copied into files/.
         let payloadPaths = archive.units.compactMap(\.payloadPath)
-        let worktreeRoots = payloadPaths.map {
+        let payloadRoots = payloadPaths.map {
             workUnits.reviewsDirectory.appendingPathComponent($0).standardizedFileURL.path + "/"
         }
         for (index, path) in archive.tabs.paths.enumerated()
-        where !worktreeRoots.contains(where: { path.hasPrefix($0) }) {
+        where !payloadRoots.contains(where: { path.hasPrefix($0) }) {
             let entry = "\(index)-\(URL(fileURLWithPath: path).lastPathComponent)"
             // A file that is already gone has nothing to bundle.
             guard (try? fileManager.copyItem(at: URL(fileURLWithPath: path),
@@ -329,8 +364,45 @@ final class ArchiveStore: ObservableObject {
         }
         try write(archive, to: staging.appendingPathComponent("manifest.json"))
 
+        // The root unit's container image rides along best-effort: a
+        // missing podman or a container that never existed skips the image
+        // without blocking the archive — the workspace, records and
+        // transcripts are what matter, and the note says what was skipped.
+        var imageNote: String?
+        if let root = subtree.first, root.container != nil {
+            do {
+                try workUnits.exportContainerImage(
+                    for: root, to: staging.appendingPathComponent("image.tar"))
+                archive.imageFile = "image.tar"
+            } catch {
+                imageNote = "The container image was not included in this archive: "
+                    + error.localizedDescription
+                    + " The workspace, records and transcripts are all included; the group's container will be created fresh from its base image when restored."
+                // The carried spec must not promise an image this archive
+                // does not include: a recipient without the handoff tag
+                // could not create the container. Point the archived spec
+                // back at the base image it records, when it knows one.
+                if let rootIndex = archive.units.firstIndex(where: { $0.unit.id == root.id }),
+                   let baseImage = root.container?.baseImage {
+                    archive.units[rootIndex].unit.container?.image = baseImage
+                }
+            }
+        }
+
         documents.closeTabs(inWorkUnits: ids)
-        var arguments = ["-czf", partialURL(archive.id).path, "-C", staging.path, "manifest.json", "files"]
+        // The subtree's containers stop before tar reads their workspaces —
+        // closing the tabs ends only the exec clients, and a process
+        // started inside a container can keep writing to the mounted
+        // workspace mid-archive. If the archive fails they start again, so
+        // the group keeps working; a successful one removes them with the
+        // units.
+        let containerUnits = subtree.filter { $0.container != nil }
+        containerUnits.forEach { workUnits.stopContainer(for: $0) }
+        var arguments = ["-czf", partialURL(archive.id).path, "-C", staging.path,
+                         "manifest.json", "files"]
+        if archive.imageFile != nil {
+            arguments.append("image.tar")
+        }
         if !payloadPaths.isEmpty {
             arguments += ["-C", workUnits.reviewsDirectory.path] + payloadPaths
         }
@@ -342,11 +414,13 @@ final class ArchiveStore: ObservableObject {
         } catch {
             try? fileManager.removeItem(at: partialURL(archive.id))
             try? fileManager.removeItem(at: payloadURL(archive.id))
+            containerUnits.forEach { workUnits.startContainer(for: $0) }
             documents.restoreTabs(archive.tabs)
             throw error
         }
 
         archives.insert(archive, at: 0)
+        note = imageNote
         chats.removeConversations(forKeys: chatKeys)
         try workUnits.removeArchived(ids)
         return archive
@@ -367,7 +441,7 @@ final class ArchiveStore: ObservableObject {
                  chats: ChatStore) async throws {
         guard activity == nil else { throw ArchiveError.busy }
         guard let original = archives.first(where: { $0.id == id }) else { throw ArchiveError.archiveNotFound }
-        let archive = original.relocated(toReviewsFolder: workUnits.reviewsDirectory)
+        var archive = original.relocated(toReviewsFolder: workUnits.reviewsDirectory)
         try workUnits.checkRestorable(archive.units)
 
         activity = "Restoring “\(archive.title)”…"
@@ -379,6 +453,38 @@ final class ArchiveStore: ObservableObject {
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         try await runInBackground(["-xzf", payloadURL(id).path, "-C", staging.path])
 
+        // The carried container image, best-effort: loading it re-points the
+        // restored unit at the committed image so its installed packages
+        // survive; a load that fails (no podman here, say) still restores
+        // everything else, and the container is created fresh from the base
+        // image on the next terminal open — the note says which happened.
+        var imageNote: String?
+        if let imageFile = archive.imageFile {
+            let image = staging.appendingPathComponent(imageFile)
+            if fileManager.fileExists(atPath: image.path) {
+                do {
+                    try workUnits.importContainerImage(from: image)
+                    if let index = archive.units.firstIndex(where: { $0.unit.container != nil }),
+                       var spec = archive.units[index].unit.container {
+                        let tag = WorkUnitStore.handoffImageTag(for: archive.units[index].unit.id)
+                        // Remember the base image before the handoff tag
+                        // takes over, so a later archive that cannot carry
+                        // its image falls back to it instead of promising a
+                        // tag this machine does not have.
+                        if spec.baseImage == nil {
+                            spec.baseImage = spec.image
+                        }
+                        spec.image = tag
+                        archive.units[index].unit.container = spec
+                    }
+                } catch {
+                    imageNote = "The container image in this archive could not be loaded ("
+                        + error.localizedDescription
+                        + "), so the group's container will be created fresh from its base image when a terminal opens. Its files and transcripts are all restored."
+                }
+            }
+        }
+
         try workUnits.restoreArchived(archive.units, from: staging)
         let files = staging.appendingPathComponent("files", isDirectory: true)
         for (path, entry) in archive.bundledFiles where !fileManager.fileExists(atPath: path) {
@@ -389,6 +495,7 @@ final class ArchiveStore: ObservableObject {
         }
         chats.importConversations(archive.conversations)
         documents.restoreTabs(archive.tabs)
+        note = imageNote
         // Everything is back; an archive file that will not delete only
         // reappears in the list on the next launch.
         try? delete(id)
@@ -412,6 +519,8 @@ final class ArchiveStore: ObservableObject {
     }
 
     func dismissFailure() { failure = nil }
+
+    func dismissNote() { note = nil }
 
     // MARK: - Disk
 

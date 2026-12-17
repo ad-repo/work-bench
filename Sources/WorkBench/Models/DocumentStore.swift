@@ -9,7 +9,10 @@ import UniformTypeIdentifiers
 @MainActor
 final class DocumentStore: ObservableObject {
 
-    static let shared = DocumentStore(sessionDefaults: .standard)
+    static let shared = DocumentStore(terminalLaunchResolver: { workUnitID in
+                                          WorkUnitStore.shared.terminalLaunch(forWorkUnitID: workUnitID)
+                                      },
+                                      sessionDefaults: .standard)
 
     @Published private(set) var documents: [OpenDocument] = [] {
         didSet { persistSessionIfConfigured() }
@@ -77,17 +80,28 @@ final class DocumentStore: ObservableObject {
     @Published private(set) var previousView: SavedView?
     /// The most recent save error, shown as an alert by the root view.
     @Published private(set) var saveFailure: DocumentSaveFailure?
+    /// A failed copy's plain-language reason, shown as an alert by the root
+    /// view — an unsaved source document, or a destination that would not
+    /// take the file.
+    @Published private(set) var copyFailure: String?
 
     /// The terminal session seams — liveness probe, teardown, and creation —
     /// injected through the initializer (defaulting to the shared session
     /// manager) so tests can exercise them without spawning real processes.
     typealias LivenessProbe = @MainActor (TerminalTab.ID) -> Bool
     typealias SessionRemover = @MainActor (TerminalTab.ID) -> Void
-    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?) -> TerminalSession
+    /// Receives how the tab launches — a container-backed unit's
+    /// `podman exec` — resolved at session-creation time.
+    typealias SessionProvider = @MainActor (TerminalTab, (@MainActor (String) -> Void)?, @escaping @MainActor () -> TerminalLaunch?) -> TerminalSession
     /// The external link opener — the seam link routing uses so tests can
     /// record non-web links (mailto:, etc.) instead of launching system
     /// handlers.
     typealias ExternalLinkOpener = @MainActor (URL) -> Void
+    /// Resolves how a terminal tab in a container-backed unit launches —
+    /// `podman exec` into the unit's container, which this creates first.
+    /// The app wires it to the owning work-unit store; tests inject their
+    /// own or keep the local-shell default.
+    typealias TerminalLaunchResolver = @MainActor (WorkUnit.ID) -> TerminalLaunch?
     /// The browser session factory, injected so tests can create sessions
     /// without loading real pages.
     typealias BrowserSessionFactory = @MainActor (BrowserTab, (@MainActor (String) -> Void)?) -> BrowserSession
@@ -95,6 +109,9 @@ final class DocumentStore: ObservableObject {
     private let hasLiveTerminalProcess: LivenessProbe
     private let removeTerminalSession: SessionRemover
     private let terminalSessionProvider: SessionProvider
+    /// How a terminal tab in a container-backed unit launches; the app wires
+    /// this to the owning work-unit store, tests keep the local default.
+    private let terminalLaunchResolver: TerminalLaunchResolver
     /// Where links the in-app browser cannot show go (mirroring the web
     /// view's old behavior of handing them to the system).
     private let openExternalURL: ExternalLinkOpener
@@ -124,7 +141,8 @@ final class DocumentStore: ObservableObject {
     /// initializers.
     init(hasLiveTerminalProcess: @escaping LivenessProbe = { TerminalSessionManager.shared.hasLiveProcess($0) },
          removeTerminalSession: @escaping SessionRemover = { TerminalSessionManager.shared.removeSession($0) },
-         terminalSessionProvider: @escaping SessionProvider = { TerminalSessionManager.shared.session($0, onTitleChange: $1) },
+         terminalSessionProvider: @escaping SessionProvider = { TerminalSessionManager.shared.session($0, onTitleChange: $1, launch: $2) },
+         terminalLaunchResolver: TerminalLaunchResolver? = nil,
          openExternalURL: @escaping ExternalLinkOpener = { NSWorkspace.shared.open($0) },
          browserSessionFactory: BrowserSessionFactory? = nil,
          sessionDefaults: UserDefaults? = nil,
@@ -132,6 +150,7 @@ final class DocumentStore: ObservableObject {
         self.hasLiveTerminalProcess = hasLiveTerminalProcess
         self.removeTerminalSession = removeTerminalSession
         self.terminalSessionProvider = terminalSessionProvider
+        self.terminalLaunchResolver = terminalLaunchResolver ?? { _ in nil }
         self.openExternalURL = openExternalURL
         // The default factory is materialized here rather than as a
         // parameter default so it can forward the store's external-opener
@@ -294,11 +313,25 @@ final class DocumentStore: ObservableObject {
     /// The tab's terminal session, created (and spawned) on first request
     /// through the injected session seam; the session's title updates stream
     /// back into the tab list. Returns nil for an id that is not an open tab.
+    /// The launch is resolved lazily, so a cached session never runs the
+    /// container startup a resolution would trigger.
     func session(_ id: TerminalTab.ID) -> TerminalSession? {
         guard let terminal = terminals.first(where: { $0.id == id }) else { return nil }
-        return terminalSessionProvider(terminal) { [weak self] title in
-            self?.updateTerminalTitle(id, title: title)
-        }
+        return terminalSessionProvider(terminal,
+                                       { [weak self] title in
+                                           self?.updateTerminalTitle(id, title: title)
+                                       },
+                                       { [weak self] in
+                                           self?.resolveLaunch(for: terminal)
+                                       })
+    }
+
+    /// How the tab's session launches: `podman exec` when its unit runs in a
+    /// container (creating that container first), the local login shell
+    /// otherwise.
+    private func resolveLaunch(for terminal: TerminalTab) -> TerminalLaunch? {
+        guard let workUnitID = terminal.workUnitID else { return nil }
+        return terminalLaunchResolver(workUnitID)
     }
 
     /// Selects a terminal tab to show in the terminal pane, taking the
@@ -380,13 +413,20 @@ final class DocumentStore: ObservableObject {
     }
 
     /// The unit a new terminal belongs to: the selected one, or the unit the
-    /// visible terminal, browser or file browser is nested in. A unit qualifies
-    /// when it has a base folder or a worktree to open in; empty groups without
-    /// either organize files only.
+    /// visible terminal, browser or file browser is nested in. A group
+    /// qualifies once it has a base folder or worktree to open in — a group
+    /// without either gets a managed workspace right here, because opening a
+    /// tab in it is the moment the folder is needed.
     private func activeWorkUnit(_ workUnits: WorkUnitStore) -> WorkUnit? {
         func browsingUnit(_ unit: WorkUnit?) -> WorkUnit? {
-            guard let unit, unit.browsingRootURL != nil else { return nil }
-            return unit
+            guard let unit else { return nil }
+            if unit.kind == .group {
+                guard workUnits.ensureWorkspace(for: unit.id) != nil else { return nil }
+                // The fresh copy carries the workspace ensureWorkspace may
+                // have just created; the argument was taken before it.
+                return workUnits.unit(unit.id) ?? unit
+            }
+            return unit.browsingRootURL != nil ? unit : nil
         }
         if let unit = browsingUnit(workUnits.activeUnit(forSelectedTerminal: selectedTerminal)) {
             return unit
@@ -848,13 +888,16 @@ final class DocumentStore: ObservableObject {
     /// contained usable file URLs.
     @discardableResult
     func moveDroppedFiles(_ providers: [NSItemProvider], to workUnitID: WorkUnit.ID?) -> Bool {
+        // Sidebar rows drag their file URL as `public.url`, Finder as
+        // `public.file-url`; accept both and keep only real files.
         let fileProviders = providers.filter {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
         }
         guard !fileProviders.isEmpty else { return false }
         for provider in fileProviders {
             provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
-                guard let url = object as? URL else { return }
+                guard let url = object as? URL, url.isFileURL else { return }
                 Task { @MainActor in
                     guard let self else { return }
                     let standardized = url.standardizedFileURL
@@ -867,6 +910,101 @@ final class DocumentStore: ObservableObject {
             }
         }
         return true
+    }
+
+    /// Copies files dropped onto a group's row with the Option key held into
+    /// that group's folder and opens the copies nested under it — the
+    /// copy-between-groups gesture. Plain drops keep moving (see
+    /// `moveDroppedFiles`); this is the Option-drag counterpart.
+    func copyDroppedFiles(_ providers: [NSItemProvider],
+                          into workUnitID: WorkUnit.ID,
+                          workUnits: WorkUnitStore) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                || $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+        for provider in fileProviders {
+            provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
+                guard let url = object as? URL, url.isFileURL else { return }
+                Task { @MainActor in
+                    self?.copyDocument(at: url.standardizedFileURL,
+                                       to: workUnitID,
+                                       workUnits: workUnits)
+                }
+            }
+        }
+        return true
+    }
+
+    /// Copies a document's file into a unit's folder — a group's workspace or
+    /// a git unit's worktree — under a collision-free name, and opens the
+    /// copy as a new tab nested under the unit. The original file and tab are
+    /// untouched, and the copy is a fresh identity: its own path, so its own
+    /// Discuss conversation. An open document with unsaved edits blocks the
+    /// copy — what is on disk is stale, so the user is told instead.
+    func copyDocument(at url: URL,
+                      to workUnitID: WorkUnit.ID,
+                      workUnits: WorkUnitStore) {
+        guard let target = workUnits.unit(workUnitID) else { return }
+        if let document = documents.first(where: { $0.url.standardizedFileURL == url.standardizedFileURL }),
+           document.isDirty {
+            copyFailure = "\(document.fileName) has unsaved edits. Save it before copying, or the copy would be stale."
+            return
+        }
+        let root: URL?
+        if target.kind == .group {
+            root = workUnits.ensureWorkspace(for: workUnitID)
+        } else {
+            root = target.browsingRootURL
+        }
+        guard let root else {
+            copyFailure = "\(target.title) has no folder to copy into."
+            return
+        }
+        // A file already sitting in the destination is not copied onto
+        // itself, and a folder containing the destination cannot be copied
+        // into its own subtree — the copy would run forever duplicating
+        // itself on the main thread.
+        let sourcePath = url.standardizedFileURL.path
+        let rootPath = root.standardizedFileURL.path
+        guard url.deletingLastPathComponent().standardizedFileURL.path != rootPath,
+              sourcePath != rootPath,
+              !rootPath.hasPrefix(sourcePath + "/") else {
+            copyFailure = "\(url.lastPathComponent) cannot be copied into itself."
+            return
+        }
+        let destination = Self.availableCopyURL(for: url, in: root)
+        do {
+            try FileManager.default.copyItem(at: url, to: destination)
+        } catch {
+            copyFailure = "The file could not be copied into \(root.path): "
+                + error.localizedDescription
+            return
+        }
+        // Files that are not text (a picture, say) still land in the
+        // workspace; opening them as documents simply does nothing.
+        open(url: destination, workUnitID: workUnitID)
+    }
+
+    /// The first free copy destination for `source` in `directory`, following
+    /// the app's naming pattern: `notes.md`, `notes 2.md`, `notes 3.md` —
+    /// and `Makefile`, `Makefile 2` for files with no extension.
+    private static func availableCopyURL(for source: URL, in directory: URL) -> URL {
+        let base = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        func candidate(_ label: String) -> URL {
+            ext.isEmpty
+                ? directory.appendingPathComponent(label)
+                : directory.appendingPathComponent("\(label).\(ext)")
+        }
+        var url = candidate(base)
+        var index = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = candidate("\(base) \(index)")
+            index += 1
+        }
+        return url
     }
 
     private func moveOpenDocument(at url: URL, to workUnitID: WorkUnit.ID?) {
@@ -986,6 +1124,8 @@ final class DocumentStore: ObservableObject {
     }
 
     func dismissSaveFailure() { saveFailure = nil }
+
+    func dismissCopyFailure() { copyFailure = nil }
 
     /// Discards unsaved edits in memory, returning the document to the text
     /// last read from or written to disk.
@@ -1707,8 +1847,13 @@ final class DocumentStore: ObservableObject {
         let lock = NSLock()
         var urls: [URL] = []
 
-        let type = UTType.fileURL.identifier
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(type) {
+        // Sidebar rows drag their file URL as `public.url`, Finder as
+        // `public.file-url`; accept both and keep only real files.
+        let types = [UTType.fileURL.identifier, UTType.url.identifier]
+        for provider in providers {
+            guard let type = types.first(where: {
+                provider.hasItemConformingToTypeIdentifier($0)
+            }) else { continue }
             group.enter()
             provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
                 defer { group.leave() }
@@ -1718,7 +1863,7 @@ final class DocumentStore: ObservableObject {
                 } else if let value = item as? URL {
                     url = value
                 }
-                guard let resolved = url else { return }
+                guard let resolved = url, resolved.isFileURL else { return }
                 lock.lock()
                 urls.append(resolved)
                 lock.unlock()

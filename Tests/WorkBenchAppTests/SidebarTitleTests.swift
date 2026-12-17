@@ -164,7 +164,7 @@ struct SidebarTitleTests {
         let terminal = store.openTerminal(in: root)
         let browser = store.openBrowserTab(url: makeURL("https://example.com"))
         let fileBrowser = store.openFileBrowser(rootURL: root)
-        let group = workUnits.createGroup(title: "Release")
+        let group = try workUnits.createGroup(title: "Release")
 
         SidebarItem.open(document, []).applyTitle("Notes", store: store, workUnits: workUnits)
         SidebarItem.terminal(terminal).applyTitle("Shell", store: store, workUnits: workUnits)
@@ -239,7 +239,7 @@ struct SidebarTitleTests {
         defer { try? FileManager.default.removeItem(at: reviews.deletingLastPathComponent()) }
 
         let store = WorkUnitStore(reviewsDirectory: reviews, git: { _, _ in "" })
-        let unit = store.createGroup(title: "Draft")
+        let unit = try store.createGroup(title: "Draft")
         store.rename(unit.id, to: "  Sprint 42  ")
         #expect(store.units.first?.title == "Sprint 42")
 

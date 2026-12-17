@@ -28,6 +28,28 @@ enum ReviewError: LocalizedError, Equatable {
     }
 }
 
+/// Why a podman command failed — each case carries a plain-language reason.
+enum PodmanError: LocalizedError {
+    /// The podman binary is not installed.
+    case notInstalled
+    /// A podman command failed; the values are its exit status and combined
+    /// output.
+    case failed(exitStatus: Int, output: String)
+    /// The unit has no folder to mount into its container.
+    case noWorkspace
+
+    var errorDescription: String? {
+        switch self {
+        case .notInstalled:
+            "podman is not installed."
+        case .failed(let status, let output):
+            "podman exited with status \(status): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+        case .noWorkspace:
+            "the unit has no workspace folder to mount."
+        }
+    }
+}
+
 /// Owns the review work units: creating their git worktrees, tracking the
 /// selected unit, and persisting the unit records so
 /// reviews survive relaunches. Worktrees stay on disk until the user deletes
@@ -38,6 +60,12 @@ final class WorkUnitStore: ObservableObject {
     static let shared = WorkUnitStore()
 
     @Published private(set) var units: [WorkUnit] = []
+    /// Why a container-backed unit's terminal fell back to a local shell, if
+    /// it did: shown as an alert by the root view, once per unit per app
+    /// run, so a missing podman never silently changes where terminals run.
+    @Published private(set) var containerFallbackNote: String?
+    /// The units whose fallback note was already shown once this app run.
+    private var notedContainerFallbacks: Set<WorkUnit.ID> = []
     /// The work unit selected in the sidebar, if any. A selected unit shows
     /// its review overview in the detail column (a selected terminal still
     /// wins the column, exactly as it does over the selected document) and
@@ -59,7 +87,19 @@ final class WorkUnitStore: ObservableObject {
     /// without the network.
     typealias GitRunner = @Sendable ([String], URL?) throws -> String
 
+    /// Runs one podman command — the arguments after the podman binary —
+    /// returning its combined output. Injectable like the git seam so tests
+    /// can record commands without podman installed.
+    typealias PodmanRunner = @Sendable ([String]) throws -> String
+
+    /// Resolves the podman binary used as the terminal's executable.
+    /// Injectable so tests do not depend on whether this machine has
+    /// podman installed.
+    typealias PodmanPathResolver = @Sendable () -> String?
+
     private let git: GitRunner
+    private let podman: PodmanRunner
+    private let podmanBinaryPath: PodmanPathResolver
     /// The managed folder every review's worktree lives under.
     let reviewsDirectory: URL
     /// Where the unit records persist, next to the reviews folder.
@@ -76,12 +116,18 @@ final class WorkUnitStore: ObservableObject {
          git: @escaping GitRunner = { arguments, directory in
              try WorkUnitStore.runGit(arguments, in: directory)
          },
+         podman: @escaping PodmanRunner = { arguments in
+             try WorkUnitStore.runPodman(arguments)
+         },
+         podmanBinaryPath: @escaping PodmanPathResolver = { WorkUnitStore.locatePodman() },
          now: @escaping () -> Date = { Date() }) {
         self.reviewsDirectory = reviewsDirectory
         self.storageURL = reviewsDirectory
             .deletingLastPathComponent()
             .appendingPathComponent("reviews.json")
         self.git = git
+        self.podman = podman
+        self.podmanBinaryPath = podmanBinaryPath
         self.now = now
         let records = WorkUnitStore.load(from: storageURL)
         self.units = records.units
@@ -127,25 +173,40 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Creates an empty group that organizes open files without a repository
-    /// or worktree, selects it and persists it with the other groups. A
-    /// `parentID` nests the new group inside another one; `issueReference`
-    /// links its Jira/GitHub issue, and `baseFolderPath` is the folder new
-    /// tabs in the group start from.
+    /// or worktree, selects it and persists it with the other groups. Every
+    /// group owns a managed workspace folder — the folder new tabs in it
+    /// start from — unless `baseFolderPath` overrides it with a folder the
+    /// user chose. A `parentID` nests the new group inside another one, and
+    /// `issueReference` links its Jira/GitHub issue.
     @discardableResult
     func createGroup(title: String,
                      labelIDs: [UUID] = [],
                      parentID: WorkUnit.ID? = nil,
                      issueReference: String? = nil,
-                     baseFolderPath: String? = nil) -> WorkUnit {
+                     baseFolderPath: String? = nil) throws -> WorkUnit {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let issue = issueReference?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The one place "create a folder for this group" lives: a nil base
+        // folder means the store makes the group a managed workspace, the
+        // way a clone gets its worktree.
+        let folderPath: String?
+        if let baseFolderPath {
+            folderPath = Self.normalizedBaseFolder(baseFolderPath)
+        } else {
+            let folder = try createGroupFolder(named: trimmed.isEmpty ? "Untitled Group" : trimmed)
+            installWorkspaceTemplate(in: folder)
+            folderPath = folder.standardizedFileURL.path
+        }
         let unit = WorkUnit(title: trimmed.isEmpty ? "Untitled Group" : trimmed,
                             labelIDs: labelIDs,
                             isExpanded: true,
                             createdAt: now(),
                             parentID: parentID,
                             issueReference: (issue?.isEmpty == true) ? nil : issue,
-                            baseFolderPath: Self.normalizedBaseFolder(baseFolderPath))
+                            baseFolderPath: folderPath,
+                            // A generated workspace is store-owned; a folder
+                            // the user chose is not, whatever it looks like.
+                            ownsBaseFolder: baseFolderPath == nil)
         units.append(unit)
         selectedWorkUnitID = unit.id
         persist()
@@ -158,14 +219,79 @@ final class WorkUnitStore: ObservableObject {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let normalized = Self.normalizedBaseFolder(path)
         guard units[index].baseFolderPath != normalized else { return }
+        // The workspace mount is fixed at `podman run`, so a container keeps
+        // mounting the old folder; drop it so the next terminal recreates it
+        // against the new one.
+        removeContainer(for: units[index])
         units[index].baseFolderPath = normalized
+        // A folder the user picks is theirs, never store-owned.
+        units[index].ownsBaseFolder = normalized == nil ? nil : false
         persist()
+    }
+
+    /// Sets how a unit's terminals run: inside a Podman container per the
+    /// spec, or — with nil — as local shells on the host again. Setting a
+    /// spec never starts anything: the container is created the first time a
+    /// terminal opens in the unit.
+    func setContainer(_ spec: ContainerSpec?, for id: WorkUnit.ID) {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return }
+        guard units[index].container != spec else { return }
+        // Network and mount policy are fixed at `podman run`, so a live
+        // container keeps its old settings after the spec changes; drop it
+        // and the next terminal recreates it from the new spec. Recreating
+        // discards in-container state, which the configuration sheet warns
+        // about before saving.
+        removeContainer(for: units[index])
+        units[index].container = spec
+        persist()
+    }
+
+    /// Gives a group a managed workspace folder if it has none — no base
+    /// folder on disk, as with groups created before workspaces existed —
+    /// and returns the folder its new tabs should open in. Git-backed
+    /// units keep their worktree (or base folder) untouched; a group whose
+    /// base folder still exists keeps it, chosen folder or workspace alike.
+    /// A base folder that is only unavailable right now — an unmounted
+    /// disk, or a regular file where the folder was — keeps its path: the
+    /// user's choice survives, and callers fall back the same way they do
+    /// for a group with no folder. Returns nil when the unit is unknown or
+    /// no usable folder exists.
+    @discardableResult
+    func ensureWorkspace(for id: WorkUnit.ID) -> URL? {
+        guard let index = units.firstIndex(where: { $0.id == id }) else { return nil }
+        let unit = units[index]
+        guard unit.kind == .group else { return unit.browsingRootURL }
+        if let base = unit.baseFolderURL, isExistingDirectory(base) {
+            return base
+        }
+        // The chosen folder is preserved rather than replaced: only a group
+        // with no folder at all gets a generated workspace.
+        guard unit.baseFolderPath == nil else { return nil }
+        // A group without a workspace gets one the first time a tab is
+        // created in it — no launch-time disk churn for old records.
+        guard let folder = try? createGroupFolder(named: unit.title) else { return nil }
+        units[index].baseFolderPath = folder.standardizedFileURL.path
+        units[index].ownsBaseFolder = true
+        installWorkspaceTemplate(in: folder)
+        persist()
+        return folder
+    }
+
+    /// Whether a directory exists at `url` — a regular file where a folder
+    /// was does not count, mirroring `browsingRootURL`'s check.
+    private func isExistingDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            return false
+        }
+        return isDirectory.boolValue
     }
 
     /// Creates an empty folder under the reviews folder for a new group and
     /// returns its path, mirroring how a clone or pull request gets a managed
-    /// worktree folder. The name is the group title plus a short unique suffix.
-    /// The folder belongs to the user: deleting the group leaves it on disk.
+    /// worktree folder. The name is `group-` plus the group title and a short
+    /// unique suffix. The folder is app-owned: archiving or deleting the
+    /// group removes it.
     func createGroupFolder(named title: String) throws -> URL {
         let directory = reviewsDirectory.appendingPathComponent(
             Self.groupFolderName(for: title), isDirectory: true)
@@ -173,14 +299,40 @@ final class WorkUnitStore: ObservableObject {
         return directory
     }
 
-    /// A filesystem-safe, unique folder name for a new group, e.g.
-    /// `release-notes-1a2b3c4d`.
+    /// A filesystem-safe, unique workspace name for a new group, e.g.
+    /// `group-release-notes-1a2b3c4d`.
     private static func groupFolderName(for title: String) -> String {
         let slug = title.lowercased()
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-        let base = slug.isEmpty ? "group" : String(slug.prefix(40))
-        return "\(base)-\(String(UUID().uuidString.prefix(8)).lowercased())"
+        let base = slug.isEmpty ? "workspace" : String(slug.prefix(40))
+        return "group-\(base)-\(String(UUID().uuidString.prefix(8)).lowercased())"
+    }
+
+    /// Writes the starter `.opencode/opencode.jsonc` a new workspace carries,
+    /// so a group's MCP servers and agents ride along in archives and a
+    /// restoring worker's OpenCode picks them up. Secrets stay out by
+    /// convention — the template points at `{env:NAME}` substitution.
+    private func installWorkspaceTemplate(in workspace: URL) {
+        let configDirectory = workspace.appendingPathComponent(".opencode", isDirectory: true)
+        let url = configDirectory.appendingPathComponent("opencode.jsonc")
+        guard !fileManager.fileExists(atPath: url.path) else { return }
+        let template = """
+        {
+          // WorkBench group workspace — OpenCode project configuration.
+          // Configure this group's MCP servers under mcp.servers; local
+          // stdio servers need their runtime binary (node/npx) installed.
+          // Reference secrets as {env:NAME} — never write credentials here,
+          // because archives of this group carry this file to other machines.
+          "$schema": "https://opencode.ai/config.json",
+          "mcp": {
+            "servers": {}
+          }
+        }
+        """
+        try? fileManager.createDirectory(at: configDirectory,
+                                         withIntermediateDirectories: true)
+        try? template.write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Trims a chosen folder path and treats blank input as "no base folder".
@@ -333,6 +485,164 @@ final class WorkUnitStore: ObservableObject {
         return output
     }
 
+    /// The podman binary the app runs, from the usual install locations.
+    /// Nil when podman is not installed, which makes container-backed units
+    /// fall back to local shells.
+    nonisolated static func locatePodman() -> String? {
+        for path in ["/opt/homebrew/bin/podman", "/usr/local/bin/podman", "/usr/bin/podman"] {
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return nil
+    }
+
+    /// Runs one podman command, returning its combined output; a nonzero
+    /// exit becomes an error carrying that output.
+    nonisolated static func runPodman(_ arguments: [String]) throws -> String {
+        guard let executable = locatePodman() else {
+            throw PodmanError.notInstalled
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let output = String(data: data, encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0 else {
+            throw PodmanError.failed(exitStatus: Int(process.terminationStatus), output: output)
+        }
+        return output
+    }
+
+    // MARK: - Containers
+
+    /// The name of a unit's container, derived from its id so it is stable
+    /// across launches without being stored: `workbench-<uuid prefix>`.
+    nonisolated static func containerName(for id: WorkUnit.ID) -> String {
+        "workbench-" + String(id.uuidString.prefix(8)).lowercased()
+    }
+
+    /// Resolves how a terminal in a unit launches: `podman exec` into the
+    /// unit's container for a container-backed unit — creating the container
+    /// first, which is its lazy lifecycle moment — or nil for the local
+    /// login shell. When the container cannot be created (podman missing,
+    /// machine not started, image unavailable) the terminal falls back to a
+    /// local shell in the unit's folder and the reason is published once per
+    /// unit as `containerFallbackNote`.
+    func terminalLaunch(forWorkUnitID id: WorkUnit.ID) -> TerminalLaunch? {
+        guard let unit = unit(id), let spec = unit.container else { return nil }
+        guard let podmanBinary = podmanBinaryPath() else {
+            noteContainerFallback(for: unit,
+                                  reason: "podman is not installed, so “\(unit.title)”'s terminal runs as a local shell in its folder. Install podman (brew install podman) and run `podman machine start` to use its container.")
+            return nil
+        }
+        let name = Self.containerName(for: id)
+        do {
+            if (try? podman(["container", "exists", name])) != nil {
+                // A stopped container (the machine was rebooted, say) starts
+                // again rather than failing the exec.
+                _ = try podman(["start", name])
+            } else {
+                try createContainer(named: name, spec: spec, unit: unit)
+            }
+        } catch {
+            noteContainerFallback(for: unit,
+                                  reason: "The container for “\(unit.title)” could not be started (\(String(describing: error))), so its terminal runs as a local shell in its folder. Check that `podman machine start` has run.")
+            return nil
+        }
+        var arguments = ["exec", "-it"]
+        // Sealed containers mount no workspace, so /workspace may not exist
+        // there and exec cannot cd into it; the image's own default working
+        // directory is used instead.
+        if spec.mountMode != "none" {
+            arguments += ["-w", "/workspace"]
+        }
+        arguments += [name, spec.resolvedShell]
+        return TerminalLaunch(
+            executable: podmanBinary,
+            arguments: arguments,
+            failureSuggestion: "Check that podman is installed and its machine is running: `podman machine start`.")
+    }
+
+    /// Runs the unit's container detached: the workspace (or worktree) is
+    /// bind-mounted at `/workspace` with the spec's access mode, and the
+    /// spec's network restriction is the container's alone — the app's own
+    /// browser and panes keep full network and host access.
+    private func createContainer(named name: String, spec: ContainerSpec, unit: WorkUnit) throws {
+        let root = unit.kind == .group ? ensureWorkspace(for: unit.id) : unit.browsingRootURL
+        guard let root else {
+            throw PodmanError.noWorkspace
+        }
+        var arguments = ["run", "-d", "--name", name]
+        if spec.mountMode != "none" {
+            arguments += ["-v", "\(root.path):/workspace:\(spec.mountMode)"]
+        }
+        if !spec.allowsNetwork {
+            arguments += ["--network", "none"]
+        }
+        arguments += [spec.image, "sleep", "infinity"]
+        _ = try podman(arguments)
+    }
+
+    /// Records why a container-backed unit's terminal fell back to a local
+    /// shell, once per unit per app run; the root view shows it as an alert.
+    private func noteContainerFallback(for unit: WorkUnit, reason: String) {
+        guard !notedContainerFallbacks.contains(unit.id) else { return }
+        notedContainerFallbacks.insert(unit.id)
+        containerFallbackNote = reason
+    }
+
+    func dismissContainerFallbackNote() { containerFallbackNote = nil }
+
+    /// Removes a unit's container, best-effort: no podman, no container or a
+    /// failed removal never blocks deleting or archiving the unit — the
+    /// workspace and records are what matter. The removal goes by the stable
+    /// container name regardless of the current spec, so a container
+    /// survives no orphan even after its spec was cleared or changed.
+    private func removeContainer(for unit: WorkUnit) {
+        _ = try? podman(["rm", "-f", Self.containerName(for: unit.id)])
+    }
+
+    /// Stops a unit's container before an archive reads its workspace, so
+    /// nothing inside it can write while the copy runs — closing the
+    /// terminal tabs ends only the exec clients. Best-effort, like removal.
+    func stopContainer(for unit: WorkUnit) {
+        _ = try? podman(["stop", Self.containerName(for: unit.id)])
+    }
+
+    /// Starts a stopped container again after a failed archive, so the group
+    /// keeps working. Best-effort, like stopping.
+    func startContainer(for unit: WorkUnit) {
+        _ = try? podman(["start", Self.containerName(for: unit.id)])
+    }
+
+    /// The tag an archive commits the unit's container image to, derived from
+    /// the unit id so a restoring machine loads it under the same name.
+    nonisolated static func handoffImageTag(for id: WorkUnit.ID) -> String {
+        "workbench-handoff-" + String(id.uuidString.prefix(8)).lowercased()
+    }
+
+    /// Commits the unit's container to an image and writes it to `url` —
+    /// what an archive carries so the container's installed packages and
+    /// environment survive the trip to another machine. Throws when the
+    /// container does not exist (no terminal ever opened in the unit) or
+    /// podman is unavailable; the caller treats that as best-effort, because
+    /// the workspace, records and transcripts are what matter.
+    func exportContainerImage(for unit: WorkUnit, to url: URL) throws {
+        let tag = Self.handoffImageTag(for: unit.id)
+        _ = try podman(["commit", Self.containerName(for: unit.id), tag])
+        _ = try podman(["save", "-o", url.path, tag])
+    }
+
+    /// Loads a container image file — one an archive carried — into the
+    /// local podman store, under the tag it was saved with.
+    func importContainerImage(from url: URL) throws {
+        _ = try podman(["load", "-i", url.path])
+    }
+
     // MARK: - Selection
 
     var selectedWorkUnit: WorkUnit? {
@@ -422,12 +732,25 @@ final class WorkUnitStore: ObservableObject {
 
     // MARK: - Archiving
 
-    /// The unit's managed folder (clone + worktree) relative to the reviews
-    /// folder, when it has one on disk — what an archive carries for it.
+    /// The unit's managed folder — a git unit's clone + worktree, or a
+    /// group's generated workspace — relative to the reviews folder, when
+    /// it has one on disk. What an archive carries for it.
     func managedRelativePath(of unit: WorkUnit) -> String? {
-        guard unit.hasWorktree else { return nil }
-        let directory = unit.worktreeURL.deletingLastPathComponent()
-        guard isManagedUnitDirectory(directory),
+        let directory: URL?
+        if unit.hasWorktree {
+            directory = unit.worktreeURL.deletingLastPathComponent()
+        } else if unit.kind == .group {
+            // Only a workspace the store owns rides with the group; a base
+            // folder the user chose keeps its place on this machine, and is
+            // never removed on the group's behalf just because its name
+            // happens to match the generated shape.
+            guard unit.ownsWorkspaceFolder else { return nil }
+            directory = unit.baseFolderURL
+        } else {
+            return nil
+        }
+        guard let directory,
+              isManagedUnitDirectory(directory),
               fileManager.fileExists(atPath: directory.path) else { return nil }
         return String(directory.standardizedFileURL.path
             .dropFirst(reviewsDirectory.standardizedFileURL.path.count + 1))
@@ -439,6 +762,9 @@ final class WorkUnitStore: ObservableObject {
     func removeArchived(_ ids: Set<WorkUnit.ID>) throws {
         var leftBehind: [String] = []
         for unit in units where ids.contains(unit.id) {
+            // The container goes with the unit, best-effort — a missing
+            // podman never blocks archiving.
+            removeContainer(for: unit)
             guard let path = managedRelativePath(of: unit) else { continue }
             let directory = reviewsDirectory.appendingPathComponent(path, isDirectory: true)
             do {
@@ -482,23 +808,25 @@ final class WorkUnitStore: ObservableObject {
     /// worktree's git keeps working after the move.
     func restoreArchived(_ archived: [ArchivedUnit], from payload: URL) throws {
         try checkRestorable(archived)
-        let moves = try archived.compactMap { entry -> (URL, URL)? in
+        let moves = try archived.compactMap { entry -> (ArchivedUnit, URL, URL)? in
             guard let path = entry.payloadPath else { return nil }
             let source = payload.appendingPathComponent(path, isDirectory: true)
             guard fileManager.fileExists(atPath: source.path) else {
                 throw ArchiveError.payloadIncomplete(path)
             }
-            return (source, reviewsDirectory.appendingPathComponent(path, isDirectory: true))
+            return (entry, source, reviewsDirectory.appendingPathComponent(path, isDirectory: true))
         }
-        for (source, target) in moves {
+        for (entry, source, target) in moves {
             try fileManager.createDirectory(at: target.deletingLastPathComponent(),
                                             withIntermediateDirectories: true)
             try fileManager.moveItem(at: source, to: target)
             // A worktree that lands somewhere new still names the absolute
             // gitdir it had; repair rewrites both sides of the link, and
-            // needs the worktree's new path to find it. Best-effort: the
-            // folder is back either way, and a restore to the same place
-            // leaves nothing to repair.
+            // needs the worktree's new path to find it. Group workspaces
+            // have no repo/ beside them, so only git-backed units repair.
+            // Best-effort: the folder is back either way, and a restore to
+            // the same place leaves nothing to repair.
+            guard entry.unit.hasWorktree else { continue }
             let worktree = target.appendingPathComponent("worktree", isDirectory: true)
             _ = try? git(["worktree", "repair", worktree.path],
                          target.appendingPathComponent("repo", isDirectory: true))
@@ -510,6 +838,11 @@ final class WorkUnitStore: ObservableObject {
                !restoredIDs.contains(parentID), self.unit(parentID) == nil {
                 unit.parentID = nil
             }
+            // A group whose folder came back in the payload owns it again —
+            // the folder the archive carried was store-generated.
+            if unit.kind == .group, entry.payloadPath != nil {
+                unit.ownsBaseFolder = true
+            }
             units.append(unit)
         }
         selectedWorkUnitID = archived.first?.unit.id
@@ -517,27 +850,38 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Deletes the review's record and its whole unit directory — clone and
-    /// worktree — from disk. This is the only path that removes a worktree.
-    /// The disk removal happens first and throws on failure with the record
-    /// and selection intact, so the failure stays visible in the review's
-    /// overview and the delete can be retried; the unit's terminals are the
-    /// caller's to close once the removal has succeeded. Groups nested
-    /// inside the deleted one move up to its parent, keeping their contents.
+    /// worktree, or a group's generated workspace — from disk. This is the
+    /// only path that removes a worktree. The disk removal happens first and
+    /// throws on failure with the record and selection intact, so the failure
+    /// stays visible in the review's overview and the delete can be retried;
+    /// the unit's terminals are the caller's to close once the removal has
+    /// succeeded. Groups nested inside the deleted one move up to its parent,
+    /// keeping their contents.
     func delete(_ id: WorkUnit.ID) throws {
         guard let index = units.firstIndex(where: { $0.id == id }) else { return }
         let unit = units[index]
-        // Empty groups own no directory, so deleting one only removes the
-        // record; its files stay open and become top-level in the caller.
+        // Only ever remove directories the store manages, whatever the
+        // record happens to contain. A directory that is already gone
+        // still lets the record be deleted.
         if unit.hasWorktree {
-            // Only ever remove directories the store manages, whatever the
-            // record happens to contain. A directory that is already gone
-            // still lets the record be deleted.
             let unitDirectory = unit.worktreeURL.deletingLastPathComponent()
             if isManagedUnitDirectory(unitDirectory),
                fileManager.fileExists(atPath: unitDirectory.path) {
                 try fileManager.removeItem(at: unitDirectory)
             }
+        } else if unit.kind == .group, let workspace = unit.baseFolderURL {
+            // A workspace the store generated is app-owned like a worktree;
+            // a base folder the user chose stays on disk, whatever its name
+            // looks like — it may be another unit's workspace.
+            if unit.ownsWorkspaceFolder,
+               isManagedUnitDirectory(workspace),
+               fileManager.fileExists(atPath: workspace.path) {
+                try fileManager.removeItem(at: workspace)
+            }
         }
+        // The unit's container goes with it, best-effort: a missing podman
+        // or a failed removal never blocks deleting the record.
+        removeContainer(for: unit)
         units.remove(at: index)
         // Groups nested inside the deleted one move up a level instead of
         // falling out of the tree.
@@ -577,10 +921,14 @@ final class WorkUnitStore: ObservableObject {
     }
 
     /// Whether `name` matches a generated unit directory: the PR shape
-    /// `<slug>-<number>-<uuid prefix>` (e.g. `owner-repo-12-1A2B3C4D`) or the
-    /// clone shape `clone-<repo>-<uuid prefix>`.
+    /// `<slug>-<number>-<uuid prefix>` (e.g. `owner-repo-12-1A2B3C4D`), the
+    /// clone shape `clone-<repo>-<uuid prefix>`, or the group workspace shape
+    /// `group-<slug>-<uuid prefix>`.
     nonisolated static func isGeneratedUnitDirectoryName(_ name: String) -> Bool {
         let parts = name.split(separator: "-")
+        if parts.count >= 3, parts[0] == "group" {
+            return isUUIDPrefix(parts[parts.count - 1])
+        }
         if parts.count >= 3, parts[0] == "clone" {
             return isUUIDPrefix(parts[parts.count - 1])
         }

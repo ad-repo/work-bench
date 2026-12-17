@@ -9,11 +9,12 @@ struct ArchivedOpenCodeSession: Codable, Equatable {
     var messageCount: Int
 }
 
-/// Exports the OpenCode sessions that ran in a subtree's worktrees into the
-/// worktrees themselves, as plain-text handoff files the archive's tarball
+/// Exports the OpenCode sessions that ran in a subtree's folders — git
+/// units' worktrees and groups' workspaces — into those folders
+/// themselves, as plain-text handoff files the archive's tarball
 /// then carries anywhere. The sessions arrive as files a later agent reads —
 /// `handoff/handoff.md` plus one transcript per session under
-/// `handoff/opencode-transcripts/`, pointed at from the worktree's
+/// `handoff/opencode-transcripts/`, pointed at from the folder's
 /// `AGENTS.md` — never as rows written back into a live database.
 ///
 /// The database is only ever opened read-only, and only its `session_v2`
@@ -57,15 +58,22 @@ struct OpenCodeHandoff: Sendable {
     /// archive around it. Repeating an export is safe — generated file
     /// names are stable, and the `AGENTS.md` pointer is appended once.
     func export(for units: [ArchivedUnit]) -> [ArchivedOpenCodeSession] {
-        // Units with a worktree, keyed by the folder their worktree sits in
-        // (which also houses the repository a session may have run against).
-        let folders: [(folder: String, worktree: URL)] = units
-            .filter(\.unit.hasWorktree)
-            .map { entry in
-                (URL(fileURLWithPath: entry.unit.worktreePath)
+        // Units with a carried folder, keyed by that folder's path — the
+        // worktree's parent (which also houses the repository a session may
+        // have run against), or a group's workspace itself.
+        let folders: [(folder: String, worktree: URL)] = units.compactMap { entry in
+            if entry.unit.hasWorktree {
+                return (URL(fileURLWithPath: entry.unit.worktreePath)
                     .deletingLastPathComponent().standardizedFileURL.path,
-                 URL(fileURLWithPath: entry.unit.worktreePath))
+                    URL(fileURLWithPath: entry.unit.worktreePath))
             }
+            // A group's sessions ran in its workspace, the folder the
+            // archive carries; only managed workspaces ride along, so only
+            // they receive handoff files.
+            guard entry.unit.kind == .group, entry.payloadPath != nil,
+                  let workspace = entry.unit.baseFolderURL else { return nil }
+            return (workspace.standardizedFileURL.path, workspace)
+        }
         guard !folders.isEmpty else { return [] }
 
         var written: [ArchivedOpenCodeSession] = []

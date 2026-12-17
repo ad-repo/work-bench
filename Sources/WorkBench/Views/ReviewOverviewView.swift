@@ -109,6 +109,37 @@ struct ReviewOverviewView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: baseFolderPath)])
             }
         }
+        if let container = unit.container {
+            factRow("Container",
+                    value: "Terminals run in \(container.image)",
+                    help: "Configure the container") {
+                configureContainer()
+            }
+            factRow("Restrictions",
+                    value: restrictionsText(container),
+                    help: "Configure the container's network and file access") {
+                configureContainer()
+            }
+        } else {
+            factRow("Container",
+                    value: "Terminals run on this Mac",
+                    help: "Run this unit's terminals in a Podman container") {
+                configureContainer()
+            }
+        }
+    }
+
+    /// What the container's independent restrictions allow, in one line. The
+    /// app's own browser and file panes are unaffected by any of it.
+    private func restrictionsText(_ container: ContainerSpec) -> String {
+        let network = container.allowsNetwork ? "Full network" : "No network"
+        let mount: String
+        switch container.mountMode {
+        case "rw": mount = "workspace read-write"
+        case "ro": mount = "workspace read-only"
+        default: mount = "workspace sealed — the app's panes still show the host folder the container cannot see"
+        }
+        return "\(network) · \(mount)"
     }
 
     private func factRow(_ label: String,
@@ -244,12 +275,92 @@ struct ReviewOverviewView: View {
 
     private var confirmationMessage: String {
         if isEmptyGroup {
-            "The group will be removed. Its files stay open at the top level."
-        } else if unit.hasWorktree {
-            "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
-        } else {
-            "The work unit will be removed. Its open files stay on disk."
+            if let base = unit.baseFolderURL, workUnits.isManagedUnitDirectory(base) {
+                return "The group and its workspace folder will be removed from disk. Open documents stay open; files inside the workspace are deleted. This cannot be undone."
+            }
+            return "The group will be removed. Its files stay open at the top level."
         }
+        if unit.hasWorktree {
+            return "The worktree at \(unit.worktreePath) will be removed from disk, and the documents, terminals and browser tabs nested in it will be closed. This cannot be undone."
+        }
+        return "The work unit will be removed. Its open files stay on disk."
+    }
+
+    /// Asks which OCI image the unit's terminals run in, or returns them to
+    /// local shells, plus the container's own restrictions — network access
+    /// and what it may do to the mounted workspace. The app's browser and
+    /// file panes are never restricted by these. The container itself is
+    /// created lazily the first time a terminal opens — nothing starts here.
+    private func configureContainer() {
+        let alert = NSAlert()
+        alert.messageText = "Container for “\(unit.title)”"
+        alert.informativeText = "Terminals in this unit run inside a Podman container, with the unit's folder mounted at /workspace. The container is created the first time a terminal opens. The restrictions below govern container processes only — the app's own panes keep full access, so a sealed mount still shows the host folder in the app that the container cannot see. Saving replaces an existing container, discarding anything installed inside it, so the new settings take effect on the next terminal."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Run Terminals Locally")
+        alert.addButton(withTitle: "Cancel")
+
+        let imageField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        imageField.placeholderString = "docker.io/library/ubuntu:24.04"
+        imageField.stringValue = unit.container?.image ?? ""
+        let shellField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        shellField.placeholderString = ContainerSpec(image: "").resolvedShell
+        shellField.stringValue = unit.container?.shell ?? ""
+        let networkCheck = NSButton(checkboxWithTitle: "Allow network access",
+                                    target: nil, action: nil)
+        networkCheck.state = (unit.container?.allowsNetwork ?? true) ? .on : .off
+        let mountPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26),
+                                        pullsDown: false)
+        mountPopup.addItems(withTitles: [
+            "Workspace: read and write",
+            "Workspace: read only",
+            "Workspace: sealed (not mounted)"
+        ])
+        mountPopup.selectItem(at: ["rw", "ro", "none"].firstIndex(of: unit.container?.mountMode ?? "rw") ?? 0)
+
+        let stack = NSStackView(views: [
+            Self.labeledField("Image", field: imageField),
+            Self.labeledField("Shell in container", field: shellField),
+            networkCheck,
+            mountPopup
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 320, height: 176)
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = imageField
+
+        let response = alert.runModal()
+        if response == .alertThirdButtonReturn { return }
+        if response == .alertSecondButtonReturn {
+            workUnits.setContainer(nil, for: unit.id)
+            return
+        }
+        let image = imageField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !image.isEmpty else { return }
+        let shell = shellField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A typed image is the container's new base; the remembered one
+        // only survives while the image is untouched, so a restore's
+        // handoff tag cannot outlive the user's own configuration.
+        let baseImage = image == (unit.container?.image ?? "") ? unit.container?.baseImage : nil
+        workUnits.setContainer(ContainerSpec(image: image,
+                                             baseImage: baseImage,
+                                             shell: shell.isEmpty ? nil : shell,
+                                             networkAccess: networkCheck.state == .on,
+                                             hostFileAccess: ["rw", "ro", "none"][mountPopup.indexOfSelectedItem]),
+                               for: unit.id)
+    }
+
+    /// A text field with its caption above it, for the container alert's
+    /// accessory view.
+    private static func labeledField(_ label: String, field: NSTextField) -> NSView {
+        let text = NSTextField(labelWithString: label)
+        text.font = .systemFont(ofSize: 11, weight: .regular)
+        text.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [text, field])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        return stack
     }
 
     private func openSourceInBrowser() {

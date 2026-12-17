@@ -46,9 +46,9 @@ struct NestedGroupTests {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         defer { fixture.store.closeAll() }
 
-        let parent = fixture.workUnits.createGroup(title: "Release")
-        let child = fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
-        let grandchild = fixture.workUnits.createGroup(title: "Drafts", parentID: child.id)
+        let parent = try fixture.workUnits.createGroup(title: "Release")
+        let child = try fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
+        let grandchild = try fixture.workUnits.createGroup(title: "Drafts", parentID: child.id)
 
         #expect(fixture.workUnits.topLevelUnits.map(\.id) == [parent.id])
         #expect(fixture.workUnits.childUnits(of: parent.id).map(\.id) == [child.id])
@@ -71,9 +71,9 @@ struct NestedGroupTests {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
-        let top = fixture.workUnits.createGroup(title: "Top")
-        let middle = fixture.workUnits.createGroup(title: "Middle", parentID: top.id)
-        _ = fixture.workUnits.createGroup(title: "Inner", parentID: middle.id)
+        let top = try fixture.workUnits.createGroup(title: "Top")
+        let middle = try fixture.workUnits.createGroup(title: "Middle", parentID: top.id)
+        _ = try fixture.workUnits.createGroup(title: "Inner", parentID: middle.id)
 
         try fixture.workUnits.delete(middle.id)
 
@@ -91,8 +91,8 @@ struct NestedGroupTests {
         let url = try fixture.file(named: "notes.md")
         fixture.store.open(url: url)
         let document = try #require(fixture.store.selectedDocument)
-        let parent = fixture.workUnits.createGroup(title: "Release")
-        let child = fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
+        let parent = try fixture.workUnits.createGroup(title: "Release")
+        let child = try fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
         fixture.store.moveDocument(document.id, to: child.id)
 
         try fixture.workUnits.delete(child.id)
@@ -107,8 +107,8 @@ struct NestedGroupTests {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
-        let parent = fixture.workUnits.createGroup(title: "Release")
-        let child = fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
+        let parent = try fixture.workUnits.createGroup(title: "Release")
+        let child = try fixture.workUnits.createGroup(title: "Notes", parentID: parent.id)
         fixture.workUnits.setColor("#D6409F", for: parent.id)
 
         let url = try fixture.file(named: "doc.md")
@@ -144,8 +144,8 @@ struct NestedGroupTests {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         defer { fixture.store.closeAll() }
 
-        let group = fixture.workUnits.createGroup(title: "Release")
-        let other = fixture.workUnits.createGroup(title: "Other")
+        let group = try fixture.workUnits.createGroup(title: "Release")
+        let other = try fixture.workUnits.createGroup(title: "Other")
         // Selecting a document clears the group selection in the app; the
         // store-level test reproduces that state directly.
         fixture.workUnits.deselect()
@@ -177,14 +177,14 @@ struct NestedGroupTests {
         defer { fixture.store.closeAll() }
 
         // No highlight: a top-level terminal in the home folder.
-        NewTabActions.addTerminal(store: fixture.store, to: nil)
+        NewTabActions.addTerminal(store: fixture.store, workUnits: fixture.workUnits, to: nil)
         #expect(fixture.store.terminals.first?.workUnitID == nil)
         #expect(fixture.store.terminals.first?.workingDirectory
                 == FileManager.default.homeDirectoryForCurrentUser)
 
         // A highlighted empty group: the terminal nests inside it.
-        let group = fixture.workUnits.createGroup(title: "Scratch")
-        NewTabActions.addTerminal(store: fixture.store, to: group)
+        let group = try fixture.workUnits.createGroup(title: "Scratch")
+        NewTabActions.addTerminal(store: fixture.store, workUnits: fixture.workUnits, to: group)
         let nested = try #require(fixture.store.terminals.first { $0.workUnitID == group.id })
         #expect(!nested.usesFixedTitle)
 
@@ -192,12 +192,12 @@ struct NestedGroupTests {
         let unit = try await fixture.workUnits.createClone(
             repositoryURLString: "https://github.com/owner/repo.git",
             issueReference: nil)
-        NewTabActions.addTerminal(store: fixture.store, to: unit)
+        NewTabActions.addTerminal(store: fixture.store, workUnits: fixture.workUnits, to: unit)
         let console = try #require(fixture.store.terminals.first { $0.workUnitID == unit.id })
         #expect(console.workingDirectory == unit.worktreeURL)
 
         // A new Markdown file in a worktree unit is created and nested there.
-        NewTabActions.addMarkdown(store: fixture.store, to: unit)
+        NewTabActions.addMarkdown(store: fixture.store, workUnits: fixture.workUnits, to: unit)
         let document = try #require(fixture.store.documents.first {
             $0.url.deletingLastPathComponent() == unit.worktreeURL
         })
@@ -211,7 +211,7 @@ struct NestedGroupTests {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
-        let group = fixture.workUnits.createGroup(title: "Projects")
+        let group = try fixture.workUnits.createGroup(title: "Projects")
         let unit = try await fixture.workUnits.createClone(
             repositoryURLString: "https://github.com/owner/repo.git",
             issueReference: nil,
@@ -236,7 +236,7 @@ struct NestedGroupTests {
 
         // No highlight: a top-level browser rooted at the home folder, the
         // same place a new terminal opens.
-        NewTabActions.addFileBrowser(store: fixture.store, to: nil)
+        NewTabActions.addFileBrowser(store: fixture.store, workUnits: fixture.workUnits, to: nil)
         #expect(fixture.store.fileBrowsers.count == 1)
         #expect(fixture.store.fileBrowsers.first?.rootURL
                 == FileManager.default.homeDirectoryForCurrentUser)
@@ -247,17 +247,16 @@ struct NestedGroupTests {
         let unit = try await fixture.workUnits.createClone(
             repositoryURLString: "https://github.com/owner/repo.git",
             issueReference: nil)
-        NewTabActions.addFileBrowser(store: fixture.store, to: unit)
+        NewTabActions.addFileBrowser(store: fixture.store, workUnits: fixture.workUnits, to: unit)
         #expect(fixture.store.fileBrowsers.count == 2)
         #expect(fixture.store.fileBrowsers.last?.rootURL == unit.worktreeURL)
         #expect(fixture.store.fileBrowsers.last?.workUnitID == unit.id)
 
-        // A highlighted empty group: a home-rooted browser nested in it.
-        let group = fixture.workUnits.createGroup(title: "Scratch")
-        NewTabActions.addFileBrowser(store: fixture.store, to: group)
+        // A highlighted empty group: a browser rooted in its fresh workspace.
+        let group = try fixture.workUnits.createGroup(title: "Scratch")
+        NewTabActions.addFileBrowser(store: fixture.store, workUnits: fixture.workUnits, to: group)
         #expect(fixture.store.fileBrowsers.count == 3)
-        #expect(fixture.store.fileBrowsers.last?.rootURL
-                == FileManager.default.homeDirectoryForCurrentUser)
+        #expect(fixture.store.fileBrowsers.last?.rootURL == group.baseFolderURL)
         #expect(fixture.store.fileBrowsers.last?.workUnitID == group.id)
     }
 }

@@ -1024,3 +1024,238 @@ group, and records saved before this state existed reopen collapsed.
       62 kit, 29 chat)
 - [ ] Manual: expand one group, quit, relaunch, and confirm only that group
       reopens expanded
+
+# Group workspaces
+
+Every group now owns a managed workspace folder under the reviews folder —
+the way a clone gets its worktree — so a group's terminals, Markdown files
+and file browsers have a place to live, and archiving the group carries that
+place (including its `.opencode/opencode.jsonc` starter) to another machine.
+
+- [x] `WorkUnitStore.createGroup` makes the workspace (`group-<slug>-<uuid8>`)
+      unless the user chose an existing folder; every new-tab flow
+      (⌘T terminal, New Terminal/Markdown/File Browser menu items, Files…
+      panel) opens in it
+- [x] `WorkUnitStore.ensureWorkspace(for:)` migrates groups created before
+      workspaces existed the first time a tab needs one, and keeps a
+      user-chosen base folder untouched
+- [x] Starter `.opencode/opencode.jsonc` written into each workspace, so a
+      group's MCP servers ride along in archives; secrets stay out by
+      pointing at `{env:NAME}` substitution
+- [x] Archiving carries the workspace in the payload (documents inside it
+      are not also bundled), restore puts it back under the reviews folder,
+      and relocation re-bases it onto the restoring machine's folders
+- [x] Deleting a group removes its generated workspace; a chosen folder
+      survives, and both delete confirmations say which happens
+- [x] `OpenCodeHandoff` exports sessions that ran in group workspaces too
+- [x] Tests: workspace creation, lazy migration, archive round-trip with
+      payload/bundled split, delete semantics, relocation of a
+      group-workspace archive, and generated-name recognition
+      (`GroupWorkspaceTests.swift`, plus updates across the group suites)
+- [x] `swift build` / `swift test` — 376 tests pass (285 app / 31 suites,
+      62 kit, 29 chat)
+- [ ] Manual: create a group, open a terminal in it, archive it on one
+      machine and restore on another (not run: needs a live app and a second
+      reviews folder)
+
+# Copy files between groups
+
+Dragging an open document onto a group row did nothing: sidebar rows drag
+their URL as `public.url`, but the group rows (and the window-level
+fallback) only accepted `public.file-url`, so the drag never targeted
+anything. Every drop site now accepts both types, and Option-dragging onto
+a group row copies the file into that group's workspace as a fresh tab.
+
+- [x] Drop-typing fix: group rows and the window-level handler declare
+      `[.fileURL, .url]`; `moveDroppedFiles` and `handleDrop` accept
+      `public.url` providers and skip non-file URLs. Plain drag keeps
+      today's move-into-the-group behavior
+- [x] `DocumentStore.copyDocument(at:to:workUnits:)` copies into a group's
+      workspace or a git unit's worktree, resolving collisions with the
+      app's naming pattern (`notes.md` → `notes 2.md`; `Makefile` →
+      `Makefile 2`), then opens the copy nested under the target — a new
+      identity with its own path and Discuss conversation
+- [x] Modifier scheme (per plan recommendation, macOS convention):
+      Option-drag = copy, plain drag = move. Decided during implementation;
+      flipping the default would only touch the group row's drop handler
+- [x] Unsaved-edits guard blocks the copy with a plain-language message
+      (`copyFailure` + alert in the root view) instead of copying stale
+      disk content; a file already in the destination is not copied onto
+      itself
+- [x] File-browser rows are now `.draggable(entry.url)`, so a selection
+      dragged onto a group row reuses the same drop path
+- [x] Tests (`CopyToGroupTests.swift`): copy lands nested with the original
+      untouched, collision naming with and without extensions, same-folder
+      no-op, dirty block, workspace ↔ worktree both ways, and
+      `public.url`-only providers (the sidebar drag shape) reaching move,
+      copy and window-level open
+- [x] `swift build` / `swift test` — 383 tests pass (292 app / 32 suites,
+      62 kit, 29 chat)
+- [ ] Manual: drag an open document onto a group row (plain and with
+      Option), from Finder, and out of a file browser; confirm the group
+      row highlights on hover and the drop lands (not run: needs a live
+      window — the UTI widening is verified at the store level only)
+
+# Container-backed terminals
+
+A unit can run its terminals inside a Podman container while everything
+else — browser panes, file browsers, Markdown editing, chat — stays
+host-side exactly as before. `WorkUnit` gains an optional `ContainerSpec`
+(image, shell, network and host-file restrictions); the container is
+created lazily the first time a terminal opens in the unit, and removed
+with the unit.
+
+- [x] `ContainerSpec` on `WorkUnit`, backward-compatible: records and
+      archives without it decode as local; every field but the image has
+      a default, and relocation carries the spec through unchanged
+- [x] `WorkUnitStore` gains a `PodmanRunner` seam (mirrors `GitRunner`)
+      plus an injectable podman-path resolver; container name derives
+      from the unit id (`workbench-<uuid8>`), never stored
+- [x] Lazy lifecycle: `terminalLaunch(forWorkUnitID:)` creates the
+      container on first terminal open —
+      `podman run -d --name … [-v <workspace>:/workspace:rw|ro] [--network none] <image> sleep infinity` —
+      starts it when it already exists, and returns the
+      `podman exec -it -w /workspace <name> <shell>` launch
+- [x] `TerminalSession`'s launch seam generalizes to a
+      `TerminalLaunch` (executable + arguments + failure suggestion);
+      pre-launch validation checks the podman binary, and podman exec
+      failures land in the existing 126/127 launch-failure overlay with
+      a podman-specific next step
+- [x] `DocumentStore` gains an injectable `TerminalLaunchResolver`;
+      `DocumentStore.shared` wires it to `WorkUnitStore.shared`, so the
+      launch is derived at session time (a restored terminal tab needs
+      nothing persisted)
+- [x] Graceful fallback: podman missing or the container failing to
+      start → the terminal runs as a local shell in the unit's folder
+      and `containerFallbackNote` (an alert in the root view) says why,
+      once per unit per app run
+- [x] Container removed with the unit on delete and archive,
+      best-effort — a missing podman never blocks either
+- [x] Group overview gains a Container row (no new windows): image +
+      shell fields, "Run Terminals Locally" to clear; git units mount
+      their worktree the same way groups mount workspaces
+- [x] Tests (`ContainerTerminalTests.swift`): spec decoding across
+      record generations, launch resolution and podman command sequence
+      with a recording fake, restriction flags shaping the run,
+      fallback notes, delete removing the container, session validation
+      of the podman binary, and the store's launch resolver wiring
+- [x] `swift build` / `swift test` — 391 tests pass (300 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: configure an image on a group, open a terminal, confirm it
+      lands in the container (`uname -a` shows Linux); quit podman's
+      machine and confirm the fallback note + local shell (not run:
+      needs podman and a live app)
+- [ ] Known trade-off: container creation happens synchronously at
+      session creation, so a first-open image pull can beachball the UI
+      briefly; later opens are instant because the container exists
+
+# Portable archives with container images
+
+Archiving a container-backed group now commits its container
+(`podman commit` + `podman save`) into the tarball as `image.tar`, so a
+worker on any Mac or Linux machine restores the group with its
+installed packages and environment intact. The group overview surfaces
+the container's independent restrictions.
+
+- [x] `GroupArchive.imageFile` — optional, so archives from before
+      containers existed decode unchanged (nil also covers no container,
+      or a skipped image)
+- [x] Archive: `podman commit workbench-<id8> workbench-handoff-<id8>` +
+      `podman save` into the staging folder; the tarball carries
+      manifest + files/ + image.tar + the workspace. Best-effort: a
+      missing podman or a container that never existed skips the image
+      and `ArchiveStore.note` (a new alert, distinct from failures) says
+      what was skipped — the workspace, records and transcripts always
+      ride along
+- [x] Restore: `podman load` the image and re-point the restored unit's
+      spec at the `workbench-handoff-<id8>` tag, so the recreated
+      container keeps its installed state. A load that fails (no podman
+      on the target machine) still restores everything; the container is
+      recreated from the base image on the next terminal open, and the
+      note says which happened
+- [x] Restriction toggles in the group overview's Container row (same
+      alert — no new windows): network checkbox and workspace mount
+      (read-write / read-only / sealed); the sealed mode's divergence —
+      app panes still show the host folder the container cannot see — is
+      spelled out in the alert and the Restrictions row
+- [x] A Linux worker without the app: the payload carries `image.tar`
+      and the workspace side by side, so `podman load` + `podman run -v`
+      continues the work (the workspace is mounted, not baked into the
+      image — noted as a divergence from the plan's wording)
+- [x] Tests: archive carries the image with the right commit/save/load
+      command sequence (recording fake podman + real tar), restored spec
+      points at the handoff tag, podman-less archive and restore degrade
+      with notes, legacy manifest decodes without imageFile
+- [x] `swift build` / `swift test` — 395 tests pass (304 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: archive a container group with installed packages, restore
+      on another machine (or the same), open a terminal and confirm the
+      packages are still there (not run: needs podman and a live app)
+
+# Per-workspace `.opencode` configuration
+
+Each group's workspace carries its own `.opencode/opencode.jsonc`
+(written at creation, Phase 1), so a restoring worker's OpenCode picks
+up the group's MCP servers and agent setup automatically; optional
+`.opencode/agents|commands|skills/` folders the user adds ride along
+the same way, since they live in the folder the tarball carries.
+
+- [x] Starter template: `$schema` field, empty `mcp.servers`, and the
+      two conventions stated in the file itself — secrets as
+      `{env:NAME}` substitution (never literals, so passing an archive
+      never passes credentials; OAuth sign-in stays per-machine via
+      `/mcps`), and local stdio servers needing their runtime binary
+      (`node`/`npx`) in the group's container image
+- [x] Rides along in archives for free — it lives in the workspace the
+      tarball already carries
+- [x] Tests: the starter's content (schema, empty servers, env
+      substitution note) and a filled-in `.opencode/opencode.jsonc`
+      surviving an archive → restore round-trip, dot-directory and all
+- [x] `swift build` / `swift test` — 397 tests pass (306 app / 33 suites,
+      62 kit, 29 chat)
+- [ ] Manual: configure an MCP server in a group's template, archive,
+      restore, and confirm the restoring OpenCode sees it (not run:
+      needs a live app and a second reviews folder)
+
+
+# Review findings on group workspaces (PR #8)
+
+All eleven CodeRabbit findings on the container/group-workspace PR,
+verified against the code and fixed.
+
+- [x] Stale container policy: `setContainer` and `setBaseFolder` now
+      drop the live container on every change (mount and network policy
+      are fixed at `podman run`), and `removeContainer` goes by the
+      stable name without the spec guard, so a "Run Terminals Locally"
+      detour can no longer orphan a container
+- [x] Sealed containers (`hostFileAccess: "none"`) exec without
+      `-w /workspace` — the mount does not exist there
+- [x] Copying a folder that contains the destination is refused with a
+      copy failure instead of recursing into its own subtree forever
+- [x] Workspace ownership is explicit: `WorkUnit.ownsBaseFolder`
+      (legacy records fall back to the generated-name shape), set true
+      only for store-generated folders — delete/archive can never remove
+      another unit's workspace a group was pointed at
+- [x] Archiving stops the subtree's containers before tar reads their
+      mounted workspaces and restarts them when the archive fails
+- [x] `GroupArchive.relocated` re-bases payload-less groups' chosen
+      folder paths too
+- [x] Restore remembers the base image (`ContainerSpec.baseImage`)
+      before the handoff tag takes over; a re-archive that cannot carry
+      its image rewrites the manifest's spec back so the recipient never
+      sees a tag it lacks; the configuration sheet keeps the memory only
+      while the image is untouched
+- [x] Launch resolution is lazy: `TerminalSessionManager`/`DocumentStore`
+      take a `() -> TerminalLaunch?` closure, so a cached session never
+      runs podman on every pane appearance
+- [x] `ensureWorkspace` requires a real directory (a file where the
+      folder was does not qualify) and preserves an unavailable chosen
+      folder's path instead of silently replacing it
+- [x] Container configuration sheet warns that saving replaces the
+      container, discarding in-container state
+- [x] Tests: container lifecycle (clear/change spec, changed base
+      folder), sealed exec shape, stop/start around failed archives,
+      base-image round-trip and fallback, ownership on
+      delete/archive/ensure, subtree-refused copy, lazy launch
+- [x] `swift build` / `swift test` — 408 tests pass (317 app / 33 suites,
+      62 kit, 29 chat)

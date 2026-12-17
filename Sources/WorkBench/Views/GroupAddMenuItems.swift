@@ -9,11 +9,11 @@ import UniformTypeIdentifiers
 enum NewTabActions {
 
     /// Opens a terminal in the unit's base folder when it has one, in the
-    /// worktree otherwise, in the home folder when it is an empty group without
-    /// a base folder, and top-level with no unit. A terminal in a base folder
+    /// worktree otherwise, in a freshly created workspace for a group
+    /// without one, and top-level with no unit. A terminal in a base folder
     /// keeps its directory title rather than the fixed worktree-console title.
-    static func addTerminal(store: DocumentStore, to unit: WorkUnit?) {
-        if let unit, let root = unit.browsingRootURL {
+    static func addTerminal(store: DocumentStore, workUnits: WorkUnitStore, to unit: WorkUnit?) {
+        if let unit, let root = workUnits.ensureWorkspace(for: unit.id) {
             store.openTerminal(in: root,
                                workUnitID: unit.id,
                                usesFixedTitle: root.standardizedFileURL
@@ -51,18 +51,19 @@ enum NewTabActions {
     }
 
     /// Opens a file browser tab directly — the same browser a clone opens —
-    /// rooted at the unit's base folder or worktree when it has one, and at the
-    /// home folder otherwise, mirroring where new terminals open.
-    static func addFileBrowser(store: DocumentStore, to unit: WorkUnit?) {
-        let rootURL = unit?.browsingRootURL ?? FileManager.default.homeDirectoryForCurrentUser
+    /// rooted at the unit's base folder, worktree or fresh workspace, and at
+    /// the home folder otherwise, mirroring where new terminals open.
+    static func addFileBrowser(store: DocumentStore, workUnits: WorkUnitStore, to unit: WorkUnit?) {
+        let rootURL = unit.flatMap { workUnits.ensureWorkspace(for: $0.id) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
         store.openFileBrowser(rootURL: rootURL, workUnitID: unit?.id)
     }
 
     /// Creates a Markdown file: the next free "Untitled" in the unit's base
-    /// folder or worktree, or a named file wherever the user points a save
-    /// panel when the group has no folder.
-    static func addMarkdown(store: DocumentStore, to unit: WorkUnit?) {
-        if let unit, let rootURL = unit.browsingRootURL {
+    /// folder, worktree or fresh workspace, or a named file wherever the
+    /// user points a save panel when no folder could be resolved.
+    static func addMarkdown(store: DocumentStore, workUnits: WorkUnitStore, to unit: WorkUnit?) {
+        if let unit, let rootURL = workUnits.ensureWorkspace(for: unit.id) {
             do {
                 try store.openNewMarkdown(in: rootURL, workUnitID: unit.id)
             } catch {
@@ -105,6 +106,7 @@ enum NewTabActions {
 /// closures because only the owning view can present them.
 struct NewMenuItems: View {
     @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
     /// Where new items land: the group they nest inside, or nil for the
     /// sidebar's top level.
     let unit: WorkUnit?
@@ -118,13 +120,13 @@ struct NewMenuItems: View {
         if let unit {
             Button("Files…") {
                 store.presentOpenPanel(workUnitID: unit.id,
-                                       startingDirectory: unit.browsingRootURL)
+                                       startingDirectory: workUnits.ensureWorkspace(for: unit.id))
             }
         }
-        Button("New Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
+        Button("New Terminal") { NewTabActions.addTerminal(store: store, workUnits: workUnits, to: unit) }
         Button("New Web Browser…") { NewTabActions.addBrowser(store: store, to: unit) }
-        Button("New File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
-        Button("New Markdown File…") { NewTabActions.addMarkdown(store: store, to: unit) }
+        Button("New File Browser") { NewTabActions.addFileBrowser(store: store, workUnits: workUnits, to: unit) }
+        Button("New Markdown File…") { NewTabActions.addMarkdown(store: store, workUnits: workUnits, to: unit) }
         Divider()
         Button("New Empty Group…") { presentNewGroup() }
     }
@@ -149,17 +151,18 @@ struct GroupAddMenu: View {
 /// through `NewMenuItems`.
 struct GroupAddMenuItems: View {
     @EnvironmentObject private var store: DocumentStore
+    @EnvironmentObject private var workUnits: WorkUnitStore
     let unit: WorkUnit
 
     var body: some View {
         Button("Files…") {
             store.presentOpenPanel(workUnitID: unit.id,
-                                   startingDirectory: unit.browsingRootURL)
+                                   startingDirectory: workUnits.ensureWorkspace(for: unit.id))
         }
-        Button("New Markdown…") { NewTabActions.addMarkdown(store: store, to: unit) }
+        Button("New Markdown…") { NewTabActions.addMarkdown(store: store, workUnits: workUnits, to: unit) }
         Button("Browser Tab…") { NewTabActions.addBrowser(store: store, to: unit) }
-        Button("Terminal") { NewTabActions.addTerminal(store: store, to: unit) }
-        Button("File Browser") { NewTabActions.addFileBrowser(store: store, to: unit) }
+        Button("Terminal") { NewTabActions.addTerminal(store: store, workUnits: workUnits, to: unit) }
+        Button("File Browser") { NewTabActions.addFileBrowser(store: store, workUnits: workUnits, to: unit) }
     }
 }
 

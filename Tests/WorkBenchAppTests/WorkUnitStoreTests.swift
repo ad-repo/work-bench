@@ -445,9 +445,9 @@ struct WorkUnitStoreTests {
     }
 
     @Test("group expansion state survives a relaunch")
-    func expansionStatePersistsAcrossStores() {
+    func expansionStatePersistsAcrossStores() throws {
         let fixture = WorkUnitFixture()
-        let group = fixture.store.createGroup(title: "Release")
+        let group = try fixture.store.createGroup(title: "Release")
         // A group the user just created shows its contents.
         #expect(group.isExpanded)
         fixture.store.setExpanded(false, for: group.id)

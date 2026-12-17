@@ -49,7 +49,7 @@ struct GroupBaseFolderTests {
         defer { fixture.store.closeAll() }
 
         let base = try fixture.folder(named: "Plans")
-        let group = fixture.workUnits.createGroup(title: " Planning ",
+        let group = try fixture.workUnits.createGroup(title: " Planning ",
                                                   issueReference: "  OPS-42  ",
                                                   baseFolderPath: base.path)
 
@@ -63,12 +63,12 @@ struct GroupBaseFolderTests {
     }
 
     @Test("a blank issue is not stored")
-    func blankIssueIsDropped() {
+    func blankIssueIsDropped() throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         defer { fixture.store.closeAll() }
 
-        let group = fixture.workUnits.createGroup(title: "Notes", issueReference: "   ")
+        let group = try fixture.workUnits.createGroup(title: "Notes", issueReference: "   ")
         #expect(group.issueReference == nil)
     }
 
@@ -80,7 +80,7 @@ struct GroupBaseFolderTests {
 
         let first = try fixture.folder(named: "First")
         let second = try fixture.folder(named: "Second")
-        let group = fixture.workUnits.createGroup(title: "Moving",
+        let group = try fixture.workUnits.createGroup(title: "Moving",
                                                   baseFolderPath: first.path)
 
         fixture.workUnits.setBaseFolder(second.path, for: group.id)
@@ -147,21 +147,21 @@ struct GroupBaseFolderTests {
         defer { fixture.store.closeAll() }
 
         let base = try fixture.folder(named: "Workspace")
-        let group = fixture.workUnits.createGroup(title: "Workspace",
+        let group = try fixture.workUnits.createGroup(title: "Workspace",
                                                   baseFolderPath: base.path)
 
-        NewTabActions.addTerminal(store: fixture.store, to: group)
+        NewTabActions.addTerminal(store: fixture.store, workUnits: fixture.workUnits, to: group)
         let terminal = try #require(fixture.store.terminals.last)
         #expect(terminal.workUnitID == group.id)
         #expect(terminal.workingDirectory.standardizedFileURL == base.standardizedFileURL)
         #expect(!terminal.usesFixedTitle)
 
-        NewTabActions.addFileBrowser(store: fixture.store, to: group)
+        NewTabActions.addFileBrowser(store: fixture.store, workUnits: fixture.workUnits, to: group)
         let browser = try #require(fixture.store.fileBrowsers.last)
         #expect(browser.workUnitID == group.id)
         #expect(browser.rootURL.standardizedFileURL == base.standardizedFileURL)
 
-        NewTabActions.addMarkdown(store: fixture.store, to: group)
+        NewTabActions.addMarkdown(store: fixture.store, workUnits: fixture.workUnits, to: group)
         let createdURL = base.appendingPathComponent("Untitled.md").standardizedFileURL
         #expect(FileManager.default.fileExists(atPath: createdURL.path))
         #expect(fixture.store.documents.last?.url == createdURL)
@@ -175,7 +175,7 @@ struct GroupBaseFolderTests {
         defer { fixture.store.closeAll() }
 
         let base = try fixture.folder(named: "Scratch")
-        let group = fixture.workUnits.createGroup(title: "Scratch", baseFolderPath: base.path)
+        let group = try fixture.workUnits.createGroup(title: "Scratch", baseFolderPath: base.path)
 
         let terminal = fixture.store.openTerminalInActiveWorkUnit(workUnits: fixture.workUnits)
 
@@ -197,25 +197,55 @@ struct GroupBaseFolderTests {
         #expect(isDirectory.boolValue)
         #expect(folder.deletingLastPathComponent().standardizedFileURL
                 == fixture.reviewsDirectory.standardizedFileURL)
-        #expect(folder.lastPathComponent.hasPrefix("release-notes-"))
+        #expect(folder.lastPathComponent.hasPrefix("group-release-notes-"))
 
         let second = try fixture.workUnits.createGroupFolder(named: "Release Notes")
         #expect(second != folder)
     }
 
-    @Test("deleting a group leaves its created folder on disk")
-    func deletingGroupKeepsCreatedFolder() throws {
+    @Test("deleting a group removes a managed workspace but keeps a chosen folder")
+    func deletingGroupRemovesManagedWorkspace() throws {
         let fixture = Fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         defer { fixture.store.closeAll() }
 
-        let folder = try fixture.workUnits.createGroupFolder(named: "Keep Me")
-        let group = fixture.workUnits.createGroup(title: "Keep Me",
-                                                  baseFolderPath: folder.path)
+        // A generated workspace folder is app-owned: it goes with the record.
+        let group = try fixture.workUnits.createGroup(title: "Keep Me")
+        let folder = try #require(group.baseFolderURL)
+        // A folder the user chose does not match the generated shape and
+        // stays on disk.
+        let chosen = try fixture.folder(named: "Chosen")
+        let other = try fixture.workUnits.createGroup(title: "Chosen",
+                                                  baseFolderPath: chosen.path)
 
         try fixture.workUnits.delete(group.id)
-
         #expect(fixture.workUnits.unit(group.id) == nil)
-        #expect(FileManager.default.fileExists(atPath: folder.path))
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+
+        try fixture.workUnits.delete(other.id)
+        #expect(fixture.workUnits.unit(other.id) == nil)
+        #expect(FileManager.default.fileExists(atPath: chosen.path))
+    }
+
+    @Test("deleting a group never removes another unit's workspace it was pointed at")
+    func deletingGroupKeepsAReferencedWorkspace() throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        // Group A owns a generated workspace; group B is pointed at it.
+        let owner = try fixture.workUnits.createGroup(title: "Owner")
+        let workspace = try #require(owner.baseFolderURL)
+        let borrower = try fixture.workUnits.createGroup(title: "Borrower",
+                                                     baseFolderPath: workspace.path)
+
+        // Deleting the borrower keeps the folder, and archiving it carries
+        // no payload for a folder it does not own.
+        try fixture.workUnits.delete(borrower.id)
+        #expect(FileManager.default.fileExists(atPath: workspace.path))
+        #expect(fixture.workUnits.managedRelativePath(of: owner) != nil)
+
+        let pointing = try fixture.workUnits.createGroup(title: "Pointing",
+                                                     baseFolderPath: workspace.path)
+        #expect(fixture.workUnits.managedRelativePath(of: pointing) == nil)
     }
 }
